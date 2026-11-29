@@ -51,7 +51,7 @@ class Commands:
         await core_utils.send_message(update, context, MessageType.TEXT, response)
 
     async def cmd_boczek(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        command_args = CommandArgs(args=context.args, expected_args=[ArgType.TEXT_MULTISPACED])
+        command_args = CommandArgs(args=context.args, expected_args=[ArgType.TEXT_MULTISPACED], optional=[True])
         command_args = core_utils.parse_args(self.users_df, command_args)
         if command_args.error != "":
             await core_utils.send_message(update, context, MessageType.TEXT, command_args.error)

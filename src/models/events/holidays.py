@@ -42,7 +42,7 @@ class Holidays:
             )
 
     async def gift_credits_to_all_users(self, context, holiday_name, holiday_info):
-        amount = random.randint(500, 3000)
+        amount = random.randint(20000, 100000)
         self.credits.give_credits_to_all(amount)
         message = f"Dziś *{holiday_name}*, w nagrodę wszyscy otrzymują *{amount} kredytów!*\n\n{holiday_info}"
         message = stats_utils.escape_special_characters(message)

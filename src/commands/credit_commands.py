@@ -125,13 +125,13 @@ class CreditCommands(QuizCommands, TournamentCommands):
         await core_utils.send_message(update, context, MessageType.MARKDOWN_TEXT, message)
         await asyncio.sleep(5)
 
-        message, success = self.roulette.play(update.effective_user.id, bet_size, bet_type_arg)
+        base_credit_change, message, success = self.roulette.play(update.effective_user.id, bet_size, bet_type_arg)
         if success and core_utils.roll(CRITICAL_SUCCESS_CHANCE) and (event := self.event_manager.get_random_event("bet", "success")):
-            effect = event.apply_effect(amount=bet_size)
+            effect = event.apply_effect(amount=base_credit_change)
             self.credits.update_credits(update.effective_user.id, effect.credit_change, CreditActionType.BET)
             message += f"\n\n**Critical Success!** {effect.message}"
         elif not success and core_utils.roll(CRITICAL_FAILURE_CHANCE) and (event := self.event_manager.get_random_event("bet", "failure")):
-            effect = event.apply_effect(amount=bet_size)
+            effect = event.apply_effect(amount=base_credit_change)
             self.credits.update_credits(update.effective_user.id, effect.credit_change, CreditActionType.BET)
             message += f"\n\n**Critical Failure!** {effect.message}"
 

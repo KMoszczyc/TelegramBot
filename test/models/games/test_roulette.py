@@ -65,8 +65,9 @@ def test_parse_bet_invalid_returns_none(roulette, arg):
 def test_play_insufficient_credits(roulette):
     roulette.credits.credits[USER_ID] = 5
 
-    message, success = roulette.play(USER_ID, 10, "red")
+    credit_change, message, success = roulette.play(USER_ID, 10, "red")
 
+    assert credit_change == 0
     assert message == ErrorMessage.ROULETTE_NOT_ENOUGH_CREDITS
     assert success is False
 
@@ -74,15 +75,17 @@ def test_play_insufficient_credits(roulette):
 def test_play_user_not_in_credits_dict(roulette):
     unknown_user = 999
 
-    message, success = roulette.play(unknown_user, 10, "red")
+    credit_change, message, success = roulette.play(unknown_user, 10, "red")
 
+    assert credit_change == 0
     assert message == ErrorMessage.ROULETTE_NOT_ENOUGH_CREDITS
     assert success is False
 
 
 def test_play_invalid_bet_type(roulette):
-    message, success = roulette.play(USER_ID, 10, "invalid")
+    credit_change, message, success = roulette.play(USER_ID, 10, "invalid")
 
+    assert credit_change == 0
     assert message == ErrorMessage.ROULETTE_INVALID_BET
     assert success is False
 
@@ -91,8 +94,9 @@ def test_play_exact_balance_allowed(mocker, roulette):
     roulette.credits.credits[USER_ID] = 50
     mocker.patch("src.models.games.roulette.random.choice", return_value=1)
 
-    message, success = roulette.play(USER_ID, 50, "red")
+    credit_change, message, success = roulette.play(USER_ID, 50, "red")
 
+    assert credit_change == 50
     assert message != ErrorMessage.ROULETTE_NOT_ENOUGH_CREDITS
     assert message != ErrorMessage.ROULETTE_INVALID_BET
 
@@ -113,7 +117,7 @@ def test_play_exact_balance_allowed(mocker, roulette):
     ],
 )
 def test_play_routes_to_correct_method(mocker, roulette, bet_arg, delegated_method):
-    spy = mocker.patch.object(roulette, delegated_method, return_value=("msg", True))
+    spy = mocker.patch.object(roulette, delegated_method, return_value=(10, "msg", True))
 
     roulette.play(USER_ID, 10, bet_arg)
 
@@ -138,13 +142,15 @@ def test_play_red_black_outcomes(mocker, roulette, rolled_number, bet_type, shou
     mocker.patch("src.models.games.roulette.random.choice", return_value=rolled_number)
     bet_size = 100
 
-    message, success = roulette.play_red_black(USER_ID, bet_size, bet_type)
+    credit_change, message, success = roulette.play_red_black(USER_ID, bet_size, bet_type)
 
     assert success is should_win
     if should_win:
+        assert credit_change == bet_size
         assert "Congrats" in message
         assert roulette.credits.credits[USER_ID] == DEFAULT_BALANCE + bet_size
     else:
+        assert credit_change == -bet_size
         assert "lose" in message.lower()
         assert roulette.credits.credits[USER_ID] == DEFAULT_BALANCE - bet_size
 
@@ -153,9 +159,10 @@ def test_play_red_black_green_bet_wins_35x(mocker, roulette):
     mocker.patch("src.models.games.roulette.random.choice", return_value=0)
     bet_size = 10
 
-    message, success = roulette.play_red_black(USER_ID, bet_size, RouletteBetType.GREEN)
+    credit_change, message, success = roulette.play_red_black(USER_ID, bet_size, RouletteBetType.GREEN)
 
     assert success is True
+    assert credit_change == bet_size * 35
     assert "Congrats" in message
     assert f"{bet_size * 35} credits" in message
     assert roulette.credits.credits[USER_ID] == DEFAULT_BALANCE + bet_size * 35
@@ -165,9 +172,10 @@ def test_play_red_black_green_bet_loses_on_non_zero(mocker, roulette):
     mocker.patch("src.models.games.roulette.random.choice", return_value=5)
     bet_size = 10
 
-    message, success = roulette.play_red_black(USER_ID, bet_size, RouletteBetType.GREEN)
+    credit_change, message, success = roulette.play_red_black(USER_ID, bet_size, RouletteBetType.GREEN)
 
     assert success is False
+    assert credit_change == -bet_size
     assert roulette.credits.credits[USER_ID] == DEFAULT_BALANCE - bet_size
 
 
@@ -187,13 +195,15 @@ def test_play_odd_even_outcomes(mocker, roulette, rolled_number, bet_type, shoul
     mocker.patch("src.models.games.roulette.random.choice", return_value=rolled_number)
     bet_size = 100
 
-    message, success = roulette.play_odd_even(USER_ID, bet_size, bet_type)
+    credit_change, message, success = roulette.play_odd_even(USER_ID, bet_size, bet_type)
 
     assert success is should_win
     if should_win:
+        assert credit_change == bet_size
         assert "Congrats" in message
         assert roulette.credits.credits[USER_ID] == DEFAULT_BALANCE + bet_size
     else:
+        assert credit_change == -bet_size
         assert "lose" in message.lower()
         assert roulette.credits.credits[USER_ID] == DEFAULT_BALANCE - bet_size
 
@@ -209,9 +219,10 @@ def test_play_odd_even_zero_always_loses(mocker, roulette, bet_type):
     mocker.patch("src.models.games.roulette.random.choice", return_value=0)
     bet_size = 50
 
-    message, success = roulette.play_odd_even(USER_ID, bet_size, bet_type)
+    credit_change, message, success = roulette.play_odd_even(USER_ID, bet_size, bet_type)
 
     assert success is False
+    assert credit_change == -bet_size
     assert roulette.credits.credits[USER_ID] == DEFAULT_BALANCE - bet_size
 
 
@@ -233,13 +244,15 @@ def test_play_high_low_outcomes(mocker, roulette, rolled_number, bet_type, shoul
     mocker.patch("src.models.games.roulette.random.choice", return_value=rolled_number)
     bet_size = 100
 
-    message, success = roulette.play_high_low(USER_ID, bet_size, bet_type)
+    credit_change, message, success = roulette.play_high_low(USER_ID, bet_size, bet_type)
 
     assert success is should_win
     if should_win:
+        assert credit_change == bet_size
         assert "Congrats" in message
         assert roulette.credits.credits[USER_ID] == DEFAULT_BALANCE + bet_size
     else:
+        assert credit_change == -bet_size
         assert "lose" in message.lower()
         assert roulette.credits.credits[USER_ID] == DEFAULT_BALANCE - bet_size
 
@@ -255,9 +268,10 @@ def test_play_high_low_zero_always_loses(mocker, roulette, bet_type):
     mocker.patch("src.models.games.roulette.random.choice", return_value=0)
     bet_size = 50
 
-    message, success = roulette.play_high_low(USER_ID, bet_size, bet_type)
+    credit_change, message, success = roulette.play_high_low(USER_ID, bet_size, bet_type)
 
     assert success is False
+    assert credit_change == -bet_size
     assert roulette.credits.credits[USER_ID] == DEFAULT_BALANCE - bet_size
 
 
@@ -267,7 +281,7 @@ def test_play_high_low_zero_always_loses(mocker, roulette, bet_type):
 def test_apply_bet_winning_updates_balance_and_history(roulette):
     bet_size = 100
 
-    message, success = roulette.apply_bet(
+    credit_change, message, success = roulette.apply_bet(
         n=7,
         result=RouletteBetType.RED,
         user_id=USER_ID,
@@ -276,6 +290,7 @@ def test_apply_bet_winning_updates_balance_and_history(roulette):
         bet_type=RouletteBetType.RED,
     )
 
+    assert credit_change == bet_size
     assert roulette.credits.credits[USER_ID] == DEFAULT_BALANCE + bet_size
     assert success is True
     assert "Congrats" in message
@@ -292,7 +307,7 @@ def test_apply_bet_winning_updates_balance_and_history(roulette):
 def test_apply_bet_losing_updates_balance_and_history(roulette):
     bet_size = 100
 
-    message, success = roulette.apply_bet(
+    credit_change, message, success = roulette.apply_bet(
         n=7,
         result=RouletteBetType.RED,
         user_id=USER_ID,
@@ -301,6 +316,7 @@ def test_apply_bet_losing_updates_balance_and_history(roulette):
         bet_type=RouletteBetType.BLACK,
     )
 
+    assert credit_change == -bet_size
     assert roulette.credits.credits[USER_ID] == DEFAULT_BALANCE - bet_size
     assert success is False
     assert "lose" in message.lower()
@@ -317,7 +333,7 @@ def test_apply_bet_losing_updates_balance_and_history(roulette):
 def test_apply_bet_special_rule_35x_payout(roulette):
     bet_size = 10
 
-    message, success = roulette.apply_bet(
+    credit_change, message, success = roulette.apply_bet(
         n=0,
         result=RouletteBetType.GREEN,
         user_id=USER_ID,
@@ -328,6 +344,7 @@ def test_apply_bet_special_rule_35x_payout(roulette):
         payout_multiplier=35,
     )
 
+    assert credit_change == bet_size * 35
     assert roulette.credits.credits[USER_ID] == DEFAULT_BALANCE + bet_size * 35
     assert success is True
     assert f"{bet_size * 35} credits" in message
@@ -341,7 +358,7 @@ def test_apply_bet_special_rule_35x_payout(roulette):
 
 
 def test_apply_bet_message_contains_rolled_number_and_result(roulette):
-    message, _ = roulette.apply_bet(
+    _, message, _ = roulette.apply_bet(
         n=17,
         result=RouletteBetType.BLACK,
         user_id=USER_ID,
@@ -361,9 +378,10 @@ def test_play_full_flow_win(mocker, roulette):
     mocker.patch("src.models.games.roulette.random.choice", return_value=1)
     bet_size = 50
 
-    message, success = roulette.play(USER_ID, bet_size, "red")
+    credit_change, message, success = roulette.play(USER_ID, bet_size, "red")
 
     assert success is True
+    assert credit_change == bet_size
     assert roulette.credits.credits[USER_ID] == DEFAULT_BALANCE + bet_size
     roulette.credits.update_credit_history.assert_called_once()
 
@@ -372,9 +390,10 @@ def test_play_full_flow_lose(mocker, roulette):
     mocker.patch("src.models.games.roulette.random.choice", return_value=2)
     bet_size = 50
 
-    message, success = roulette.play(USER_ID, bet_size, "red")
+    credit_change, message, success = roulette.play(USER_ID, bet_size, "red")
 
     assert success is False
+    assert credit_change == -bet_size
     assert roulette.credits.credits[USER_ID] == DEFAULT_BALANCE - bet_size
     roulette.credits.update_credit_history.assert_called_once()
 
@@ -383,7 +402,8 @@ def test_play_drains_all_credits(mocker, roulette):
     mocker.patch("src.models.games.roulette.random.choice", return_value=2)
     roulette.credits.credits[USER_ID] = 100
 
-    message, success = roulette.play(USER_ID, 100, "red")
+    credit_change, message, success = roulette.play(USER_ID, 100, "red")
 
     assert success is False
+    assert credit_change == -100
     assert roulette.credits.credits[USER_ID] == 0

@@ -356,7 +356,7 @@ async def test_typed_tip_reveals_letter_in_place(commands, update, context):
 
     update.message.delete.assert_called_once()
     assert cached["game"].tips_given == 1
-    assert "Tips\\: 1/5" in last_edit(context)["text"]
+    assert f"Tips\\: 1/{cached['game'].max_tips}" in last_edit(context)["text"]
     assert cached["game"].strikes == 0
 
 
@@ -370,25 +370,26 @@ async def test_tip_button_reveals_letter_and_answers_callback(commands, context)
 
     tip_update.callback_query.answer.assert_called_once_with()
     assert cached["game"].tips_given == 1
-    assert "Tip 2/5" in last_edit(context)["reply_markup"].inline_keyboard[0][0].text
+    assert f"Tip 2/{cached['game'].max_tips}" in last_edit(context)["reply_markup"].inline_keyboard[0][0].text
 
 
 @pytest.mark.asyncio
 async def test_tip_button_removed_after_last_tip(commands, context):
     cached = make_cached()
     commands.bot_state.top_countries_quiz_cache[111] = cached
+    max_tips = cached["game"].max_tips
 
-    for _ in range(5):
+    for _ in range(max_tips):
         await commands.btn_top_countries_tip_callback(make_tip_update(), context)
 
-    assert cached["game"].tips_given == 5
+    assert cached["game"].tips_given == max_tips
     assert last_edit(context)["reply_markup"].inline_keyboard == ()
 
 
 @pytest.mark.asyncio
 async def test_tip_button_no_more_tips(commands, context):
     game = make_game()
-    for _ in range(5):
+    for _ in range(game.max_tips):
         game.reveal_tip()
     commands.bot_state.top_countries_quiz_cache[111] = make_cached(game)
     tip_update = make_tip_update()
