@@ -42,6 +42,12 @@ This Telegram bot provides detailed chat statistics, including top messages, mem
  4. Run `docker compose up -d --build`
     - which will run the bot via `src/main.py` and pull the chat messages every 5 minutes via `src/main_etl.py`, both put into  `telegram-bot` and  `telegram-bot-etl` containers respectively.
 
+## Token amounts and database upgrades
+
+Credit amounts accept whole integers or exact scientific notation (for example, `1e10` or `1.5e5`). Values below `1e9` display as full integers; larger values display in scientific notation. `all` is supported for `/bet`, `/gift`, tournament buy-ins, and roulette tournament wagers (the remaining stack). `/steal ... all` is not supported. Tournament `--rounds` and `--wait` limits are unchanged.
+
+On startup, the bot and ETL automatically apply pending Alembic migrations under a shared file lock. Revision `0001` is the existing schema baseline; revision `0002` stores credit balances and history changes as SQLite `TEXT`. Before a pending migration, startup makes a timestamped SQLite backup next to the database. If the schema is incompatible or migration fails, startup stops and keeps the backup. No manual migration command is required.
+
 ## Usage
 1. Either use docker or run `python src/main.py`
 

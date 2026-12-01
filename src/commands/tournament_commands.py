@@ -26,6 +26,7 @@ from src.config.constants import (
 from src.config.enums import ArgType, MessageType, PokerAction, Table, TournamentState, TournamentType
 from src.core.command_logger import CommandLogger
 from src.core.job_persistance import JobPersistance
+from src.core.token_amount import format_token_amount, parse_token_amount, resolve_token_amount
 from src.models.core.bot_state import BotState
 from src.models.core.credits import Credits
 from src.models.data.command_args import CommandArgs
@@ -91,11 +92,11 @@ class TournamentCommands:
 
         command_args = CommandArgs(
             args=context.args,
-            expected_args=[ArgType.POSITIVE_INT],
+            expected_args=[ArgType.TOKEN_AMOUNT],
             optional=[False],
             available_named_args={"rounds": ArgType.POSITIVE_INT, "wait": ArgType.POSITIVE_INT},
-            min_number=1,
             max_number=100_000_000,
+            allow_all_amount=True,
         )
         command_args = core_utils.parse_args(self.users_df, command_args)
         if command_args.error != "":
@@ -111,11 +112,11 @@ class TournamentCommands:
 
         command_args = CommandArgs(
             args=context.args,
-            expected_args=[ArgType.TEXT, ArgType.POSITIVE_INT],
+            expected_args=[ArgType.TEXT, ArgType.TOKEN_AMOUNT],
             optional=[False, False],
             available_named_args={"rounds": ArgType.POSITIVE_INT, "wait": ArgType.POSITIVE_INT},
-            min_number=1,
             max_number=100_000_000,
+            allow_all_amount=True,
         )
         command_args = core_utils.parse_args(self.users_df, command_args)
         if command_args.error != "":
@@ -169,10 +170,23 @@ class TournamentCommands:
                 return
 
         user_id = update.effective_user.id
-        buy_in = command_args.number
+        try:
+            buy_in = resolve_token_amount(
+                command_args.number,
+                all_amount=self.credits.credits.get(user_id, 0),
+            )
+        except ValueError as error:
+            await core_utils.send_message(update, context, MessageType.TEXT, str(error))
+            return
+
         if user_id not in self.credits.credits or self.credits.credits[user_id] < buy_in:
             current = self.credits.credits.get(user_id, 0)
-            await core_utils.send_message(update, context, MessageType.TEXT, f"Not enough credits. You have {current} but need {buy_in}.")
+            await core_utils.send_message(
+                update,
+                context,
+                MessageType.TEXT,
+                f"Not enough credits. You have {format_token_amount(current)} but need {format_token_amount(buy_in)}.",
+            )
             return
 
         max_rounds = TOURNAMENT_DEFAULT_ROUNDS
@@ -209,7 +223,7 @@ class TournamentCommands:
 
         header = tournament.format_header()
         message = stats_utils.escape_special_characters(
-            f"{header}\n\nBuy-in: *{buy_in}* credits | Rounds: *{max_rounds}*\n"
+            f"{header}\n\nBuy-in: *{format_token_amount(buy_in)}* credits | Rounds: *{max_rounds}*\n"
             f"*{username}* started the tournament!\n\n"
             f"Click *Join Table* (or type *join*) within {join_timeout}s to enter, *Add Bot* for AI opponents, or *Start Game* (or type *start*) to begin!"
         )
@@ -700,8 +714,13 @@ class TournamentCommands:
             if payload in action_map:
                 action, amount = action_map[payload]
             elif payload.startswith("raise:"):
+                preset_key = payload.split(":", 1)[1]
+                presets = tournament.get_raise_presets(user_id)
+                if preset_key not in {"min", "half_pot", "pot"} or preset_key not in presets:
+                    await query.answer("This raise option is no longer available.", show_alert=True)
+                    return
                 action = PokerAction.RAISE
-                amount = int(payload.split(":", 1)[1])
+                amount = presets[preset_key]
             else:
                 await query.answer("Unknown action.", show_alert=True)
                 return
@@ -838,24 +857,31 @@ class TournamentCommands:
             return
 
         if isinstance(tournament, PokerTournament):
-            if tournament.state == TournamentState.BETTING and user_id == tournament.current_turn_user_id and raw_text.isdigit():
-                async with self._get_poker_lock(chat_id):
-                    if tournament.state == TournamentState.BETTING and user_id == tournament.current_turn_user_id:
-                        res = tournament.process_action(user_id, PokerAction.RAISE, raise_to_amount=int(raw_text))
-                        if res.valid:
-                            await self._after_poker_action(context, tournament, res)
+            if tournament.state == TournamentState.BETTING and user_id == tournament.current_turn_user_id:
+                try:
+                    raise_amount = resolve_token_amount(parse_token_amount(raw_text))
+                except ValueError:
+                    raise_amount = None
+
+                if raise_amount is not None:
+                    async with self._get_poker_lock(chat_id):
+                        if tournament.state == TournamentState.BETTING and user_id == tournament.current_turn_user_id:
+                            res = tournament.process_action(user_id, PokerAction.RAISE, raise_to_amount=raise_amount)
+                            if res.valid:
+                                await self._after_poker_action(context, tournament, res)
+                                return
+                            err_msg = stats_utils.escape_special_characters(res.message)
+                            await context.bot.send_message(
+                                chat_id=chat_id,
+                                text=err_msg,
+                                parse_mode=telegram.constants.ParseMode.MARKDOWN_V2,
+                                message_thread_id=update.message.message_thread_id,
+                            )
+                            tournament.chat_messages_since_table += 1
                             return
-                        err_msg = stats_utils.escape_special_characters(res.message)
-                        await context.bot.send_message(
-                            chat_id=chat_id,
-                            text=err_msg,
-                            parse_mode=telegram.constants.ParseMode.MARKDOWN_V2,
-                            message_thread_id=update.message.message_thread_id,
-                        )
-                        tournament.chat_messages_since_table += 1
-                        return
             tournament.chat_messages_since_table += 1
             return
+
 
         response = tournament.handle_game_message(user_id, raw_text)
         if response:

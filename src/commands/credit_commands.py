@@ -23,6 +23,7 @@ from src.config.enums import (
 )
 from src.core.command_logger import CommandLogger
 from src.core.job_persistance import JobPersistance
+from src.core.token_amount import format_token_amount, resolve_token_amount
 from src.models.core.bot_state import BotState
 from src.models.core.credits import Credits
 from src.models.data.command_args import CommandArgs
@@ -107,10 +108,9 @@ class CreditCommands(QuizCommands, TournamentCommands):
     async def cmd_bet(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         command_args = CommandArgs(
             args=context.args,
-            expected_args=[ArgType.TEXT, ArgType.POSITIVE_INT],
+            expected_args=[ArgType.TEXT, ArgType.TOKEN_AMOUNT],
             optional=[False, False],
-            min_number=1,
-            max_number=10000000,
+            allow_all_amount=True,
             max_string_length=1000,
         )
         command_args = core_utils.parse_args(self.users_df, command_args)
@@ -118,7 +118,15 @@ class CreditCommands(QuizCommands, TournamentCommands):
             await core_utils.send_message(update, context, MessageType.TEXT, command_args.error)
             return
 
-        bet_size = command_args.number
+        try:
+            bet_size = resolve_token_amount(
+                command_args.number,
+                all_amount=self.credits.credits.get(update.effective_user.id, 0),
+            )
+        except ValueError as error:
+            await core_utils.send_message(update, context, MessageType.TEXT, str(error))
+            return
+
         bet_type_arg = command_args.string
 
         message = stats_utils.escape_special_characters("The roulette is spinning...")
@@ -139,10 +147,16 @@ class CreditCommands(QuizCommands, TournamentCommands):
         await core_utils.send_message(update, context, MessageType.MARKDOWN_TEXT, message)
 
     async def cmd_steal_credits(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        command_args = CommandArgs(args=context.args, expected_args=[ArgType.USER, ArgType.POSITIVE_INT], min_number=1, max_number=10000000)
+        command_args = CommandArgs(args=context.args, expected_args=[ArgType.USER, ArgType.TOKEN_AMOUNT], allow_all_amount=False)
         command_args = core_utils.parse_args(self.users_df, command_args)
         if command_args.error != "":
             await core_utils.send_message(update, context, MessageType.TEXT, command_args.error)
+            return
+
+        try:
+            amount = resolve_token_amount(command_args.number)
+        except ValueError as error:
+            await core_utils.send_message(update, context, MessageType.TEXT, str(error))
             return
 
         user_id = update.effective_user.id
@@ -157,32 +171,30 @@ class CreditCommands(QuizCommands, TournamentCommands):
             await core_utils.send_message(update, context, MessageType.MARKDOWN_TEXT, message)
             return
 
-        success, message = self.credits.validate_steal(
-            target_user_id=command_args.user_id, amount=command_args.number, users_map=self.users_map
-        )
+        success, message = self.credits.validate_steal(target_user_id=command_args.user_id, amount=amount, users_map=self.users_map)
         if not success:
             await core_utils.send_message(update, context, MessageType.MARKDOWN_TEXT, message)
             return
 
-        p = self.credits.calculate_steal_chance(target_user_id=command_args.user_id, amount=command_args.number)
+        p = self.credits.calculate_steal_chance(target_user_id=command_args.user_id, amount=amount)
         robbed_username = self.users_map[command_args.user_id]
         waiting_message = stats_utils.escape_special_characters(
-            f"Attempting to steal *{command_args.number}* credits from *{robbed_username}* [*{p * 100:.1f}%* chance].."
+            f"Attempting to steal *{format_token_amount(amount)}* credits from *{robbed_username}* [*{p * 100:.1f}%* chance].."
         )
         await core_utils.send_message(update, context, MessageType.MARKDOWN_TEXT, waiting_message)
         await asyncio.sleep(5)
 
         message, success = self.credits.steal_credits(
-            user_id=user_id, target_user_id=command_args.user_id, amount=command_args.number, users_map=self.users_map
+            user_id=user_id, target_user_id=command_args.user_id, amount=amount, users_map=self.users_map
         )
         if success and core_utils.roll(CRITICAL_SUCCESS_CHANCE) and (event := self.event_manager.get_random_event("steal", "success")):
-            effect = event.apply_effect(amount=command_args.number)
+            effect = event.apply_effect(amount=amount)
             self.credits.update_credits(user_id, effect.credit_change, CreditActionType.STEAL)
             message += f"\n\n**Critical Success!** {effect.message}"
         elif (
             not success and core_utils.roll(CRITICAL_FAILURE_CHANCE) and (event := self.event_manager.get_random_event("steal", "failure"))
         ):
-            effect = event.apply_effect(amount=command_args.number)
+            effect = event.apply_effect(amount=amount)
             self.credits.update_credits(user_id, effect.credit_change, CreditActionType.STEAL)
             message += f"\n\n**Critical Failure!** {effect.message}"
 
@@ -190,7 +202,11 @@ class CreditCommands(QuizCommands, TournamentCommands):
         await core_utils.send_message(update, context, MessageType.MARKDOWN_TEXT, message)
 
     async def cmd_gift_credits(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        command_args = CommandArgs(args=context.args, expected_args=[ArgType.USER, ArgType.POSITIVE_INT], min_number=1, max_number=10000000)
+        command_args = CommandArgs(
+            args=context.args,
+            expected_args=[ArgType.USER, ArgType.TOKEN_AMOUNT],
+            allow_all_amount=True,
+        )
         command_args = core_utils.parse_args(self.users_df, command_args)
         if command_args.error != "":
             await core_utils.send_message(update, context, MessageType.TEXT, command_args.error)
@@ -203,8 +219,17 @@ class CreditCommands(QuizCommands, TournamentCommands):
             await core_utils.send_message(update, context, MessageType.TEXT, message)
             return
 
+        try:
+            amount = resolve_token_amount(
+                command_args.number,
+                all_amount=self.credits.credits.get(source_user_id, 0),
+            )
+        except ValueError as error:
+            await core_utils.send_message(update, context, MessageType.TEXT, str(error))
+            return
+
         result = self.credits.gift_credits(
-            source_user_id=source_user_id, target_user_id=target_user_id, amount=command_args.number, users_map=self.users_map
+            source_user_id=source_user_id, target_user_id=target_user_id, amount=amount, users_map=self.users_map
         )
         message = stats_utils.escape_special_characters(result)
         await core_utils.send_message(update, context, MessageType.MARKDOWN_TEXT, message)

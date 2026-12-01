@@ -28,6 +28,7 @@ from src.config.constants import (
     WORDLE_TIP_CALLBACK_PREFIX,
 )
 from src.config.enums import QUIZ_EVENTS, ArgType, CreditActionType, MessageType, Table
+from src.core.token_amount import format_token_amount
 from src.core.command_logger import CommandLogger
 from src.core.job_persistance import JobPersistance
 from src.models.core.bot_state import BotState
@@ -238,7 +239,7 @@ class QuizCommands:
                 user_id=cached_quiz.user_id, credit_change=credit_penalty, action_type=CreditActionType.QUIZ
             )
             message = (
-                f"Answer: *{query.data}* is incorrect. The correct answer was *{cached_quiz.correct_answer}*. You lose *{abs(credit_penalty)}* credits [*{user_credits}* left] :["
+                f"Answer: *{query.data}* is incorrect. The correct answer was *{cached_quiz.correct_answer}*. You lose *{format_token_amount(abs(credit_penalty))}* credits [*{format_token_amount(user_credits)}* left] :["
                 if success
                 else f"Answer: *{query.data}* is incorrect. The correct answer was *{cached_quiz.correct_answer}*, but because you're so poor you won't lose any credits for it :]"
             )
@@ -260,7 +261,7 @@ class QuizCommands:
         user_credits, _ = self.credits.update_credits(
             user_id=cached_quiz.user_id, credit_change=credit_payout, action_type=CreditActionType.QUIZ
         )
-        message = f"Answer: *{query.data}* is correct! You receive *{credit_payout}* credits! [*{user_credits}* in total]"
+        message = f"Answer: *{query.data}* is correct! You receive *{format_token_amount(credit_payout)}* credits! [*{format_token_amount(user_credits)}* in total]"
         if core_utils.roll(CRITICAL_FAILURE_CHANCE) and (event := self.event_manager.get_random_event("quiz", "success")):
             effect = event.apply_effect(amount=credit_payout)
             self.credits.update_credits(cached_quiz.user_id, effect.credit_change, CreditActionType.QUIZ)
@@ -1436,9 +1437,9 @@ class QuizCommands:
         if tips_given < CityQuiz.TOTAL_TIPS:
             next_reward, _ = CityQuiz.get_reward(cached_quiz["difficulty"], cached_quiz["filter_specified"], tips_given + 1)
             if tips_given + 1 == CityQuiz.TOTAL_TIPS:
-                next_label = f"🎯 Tip {tips_given + 1}/{CityQuiz.TOTAL_TIPS} (Choices → {next_reward})"
+                next_label = f"🎯 Tip {tips_given + 1}/{CityQuiz.TOTAL_TIPS} (Choices → {format_token_amount(next_reward)})"
             else:
-                next_label = f"💡 Tip {tips_given + 1}/{CityQuiz.TOTAL_TIPS} (reward → {next_reward})"
+                next_label = f"💡 Tip {tips_given + 1}/{CityQuiz.TOTAL_TIPS} (reward → {format_token_amount(next_reward)})"
             reply_markup = tip_message.build_tip_keyboard(user_id, next_label)
         else:
             # Tip 4: 4 multiple-choice buttons

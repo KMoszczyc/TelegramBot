@@ -543,7 +543,44 @@ async def test_btn_quiz_callback_attaches_replay_button(mocker, commands, contex
 
 
 @pytest.mark.asyncio
+async def test_btn_quiz_callback_formats_large_credit_balance(mocker, commands, update, context):
+    from datetime import datetime, timedelta
+
+    from src.models.quizzes.quiz_model import QuizModel
+
+    now = datetime(2026, 1, 1, 12, 0, 0)
+    mocker.patch("src.commands.credit_commands.core_utils.get_dt_now", return_value=now)
+    mocker.patch("src.commands.credit_commands.core_utils.roll", return_value=False)
+    mock_send = mocker.patch("src.commands.credit_commands.core_utils.send_message", new_callable=AsyncMock)
+    commands.credits.update_credits.return_value = (1_234_567_890, True)
+    quiz = QuizModel(
+        quiz_id=1,
+        user_id=111,
+        question="What is 2+2?",
+        difficulty="easy",
+        type="multiple",
+        correct_answer="4",
+        display_answer="4",
+        start_dt=now - timedelta(seconds=2),
+        seconds_to_answer=10,
+    )
+    commands.bot_state.quiz_cache[123] = quiz
+    query = MagicMock()
+    query.data = "4"
+    query.message.message_id = 123
+    query.from_user.id = 111
+    query.answer = AsyncMock()
+    query.edit_message_reply_markup = AsyncMock()
+    update.callback_query = query
+
+    await commands.btn_quiz_callback(update, context)
+
+    assert "1\\.23456789e9" in mock_send.call_args.args[3]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("is_correct, user_answer", [(True, "jan kowalski"), (False, "adam mickiewicz")])
+
 async def test_handle_map_quiz_answer_attaches_replay_button(commands, update, context, is_correct, user_answer):
     job_mock = MagicMock()
     person = {"name_pl": "Jan Kowalski", "category": "Science", "description": "some desc"}
@@ -590,3 +627,223 @@ async def test_map_quiz_timeout_attaches_replay_button(commands, context):
     reply_markup = context.bot.send_message.call_args.kwargs.get("reply_markup")
     assert reply_markup is not None
     assert reply_markup.inline_keyboard[0][0].callback_data == "quizreplay:map:111"
+
+
+@pytest.mark.asyncio
+async def test_cmd_bet_all_amount_resolves_to_full_wallet(mocker, commands, update, context):
+    amount = 20_000_000
+    commands.credits.credits = {111: amount}
+    commands.roulette.play = MagicMock(return_value=(0, "No win", False))
+    context.args = ["green", "all"]
+    mocker.patch("src.commands.credit_commands.asyncio.sleep", new_callable=AsyncMock)
+    mocker.patch("src.commands.credit_commands.core_utils.roll", return_value=False)
+    send_mock = mocker.patch("src.commands.credit_commands.core_utils.send_message", new_callable=AsyncMock)
+
+    await commands.cmd_bet(update, context)
+
+    commands.roulette.play.assert_called_once_with(111, amount, "green")
+    send_mock.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_cmd_gift_all_amount_resolves_to_full_wallet(mocker, commands, users_df, update, context):
+    amount = 20_000_000
+    commands.users_df = users_df
+    commands.users_map = {111: "user_a", 222: "user_b"}
+    commands.credits.credits = {111: amount}
+    commands.credits.gift_credits.return_value = "Gifted"
+    context.args = ["user_b", "all"]
+    send_mock = mocker.patch("src.commands.credit_commands.core_utils.send_message", new_callable=AsyncMock)
+
+    await commands.cmd_gift_credits(update, context)
+
+    commands.credits.gift_credits.assert_called_once_with(
+        source_user_id=111,
+        target_user_id=222,
+        amount=amount,
+        users_map=commands.users_map,
+    )
+    send_mock.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_cmd_steal_unbounded_token_amount_accepts_over_ten_million(mocker, commands, users_df, update, context):
+    amount = 20_000_000
+    commands.users_df = users_df
+    commands.users_map = {111: "user_a", 222: "user_b"}
+    commands.bot_state.update_steal_credits_limits.return_value = True
+    commands.credits.validate_steal.return_value = (True, "")
+    commands.credits.calculate_steal_chance.return_value = 0.1
+    commands.credits.steal_credits.return_value = ("Stolen", True)
+    context.args = ["user_b", str(amount)]
+    mocker.patch("src.commands.credit_commands.asyncio.sleep", new_callable=AsyncMock)
+    mocker.patch("src.commands.credit_commands.core_utils.roll", return_value=False)
+    send_mock = mocker.patch("src.commands.credit_commands.core_utils.send_message", new_callable=AsyncMock)
+
+    await commands.cmd_steal_credits(update, context)
+
+    commands.credits.validate_steal.assert_called_once_with(target_user_id=222, amount=amount, users_map=commands.users_map)
+    commands.credits.steal_credits.assert_called_once_with(
+        user_id=111,
+        target_user_id=222,
+        amount=amount,
+        users_map=commands.users_map,
+    )
+    send_mock.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_cmd_steal_all_amount_is_rejected(mocker, commands, users_df, update, context):
+    commands.users_df = users_df
+    context.args = ["user_b", "all"]
+    send_mock = mocker.patch("src.commands.credit_commands.core_utils.send_message", new_callable=AsyncMock)
+
+    await commands.cmd_steal_credits(update, context)
+
+    commands.credits.steal_credits.assert_not_called()
+    assert "all' value is not valid here." in send_mock.call_args.args[3]
+    send_mock.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_cmd_steal_waiting_message_formats_large_amount(mocker, commands, users_df, update, context):
+    amount = 1_234_567_890
+    commands.users_df = users_df
+    commands.users_map = {111: "user_a", 222: "user_b"}
+    commands.bot_state.update_steal_credits_limits.return_value = True
+    commands.credits.validate_steal.return_value = (True, "")
+    commands.credits.calculate_steal_chance.return_value = 0.1
+    commands.credits.steal_credits.return_value = ("Stolen", True)
+    context.args = ["user_b", str(amount)]
+    mocker.patch("src.commands.credit_commands.asyncio.sleep", new_callable=AsyncMock)
+    mocker.patch("src.commands.credit_commands.core_utils.roll", return_value=False)
+    send_mock = mocker.patch("src.commands.credit_commands.core_utils.send_message", new_callable=AsyncMock)
+
+    await commands.cmd_steal_credits(update, context)
+
+    assert "1\\.23456789e9" in send_mock.call_args_list[0].args[3]
+
+
+@pytest.mark.asyncio
+async def test_tournament_start_message_formats_large_buy_in(mocker, commands, users_df, update, context):
+    amount = 1_234_567_890
+    commands.users_df = users_df
+    commands.credits.credits = {111: amount * 2}
+    context.args = ["roulette", str(amount)]
+    send_mock = mocker.patch("src.commands.credit_commands.core_utils.send_message", new_callable=AsyncMock)
+
+    await commands.cmd_tournament(update, context)
+
+    assert "1\\.23456789e9" in send_mock.call_args.args[3]
+
+
+@pytest.mark.asyncio
+async def test_tournament_buy_in_error_formats_large_balance(mocker, commands, users_df, update, context):
+    amount = 1_234_567_890
+    commands.users_df = users_df
+    commands.credits.credits = {111: amount - 1}
+    context.args = ["roulette", str(amount)]
+    send_mock = mocker.patch("src.commands.credit_commands.core_utils.send_message", new_callable=AsyncMock)
+
+    await commands.cmd_tournament(update, context)
+
+    assert "1.234567889e9" in send_mock.call_args.args[3]
+    assert "1.23456789e9" in send_mock.call_args.args[3]
+    send_mock.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_cmd_poker_all_amount_uses_full_wallet(mocker, commands, update, context):
+    from src.models.tournaments.poker_tournament import PokerTournament
+
+    amount = 20_000_000
+    commands.credits.credits = {111: amount}
+    context.args = ["all"]
+    mocker.patch("src.commands.credit_commands.core_utils.send_message", new_callable=AsyncMock)
+
+    await commands.cmd_poker(update, context)
+
+    assert 999 in commands.active_tournaments
+    tournament = commands.active_tournaments[999]
+    assert isinstance(tournament, PokerTournament)
+    assert tournament.buy_in == amount
+    assert commands.credits.credits[111] == 0
+
+
+@pytest.mark.asyncio
+async def test_cmd_tournament_accepts_scientific_buy_in_above_old_cap(mocker, commands, update, context):
+    amount = 10**10
+    commands.credits.credits = {111: amount}
+    context.args = ["roulette", "1e10"]
+    mocker.patch("src.commands.credit_commands.core_utils.send_message", new_callable=AsyncMock)
+
+    await commands.cmd_tournament(update, context)
+
+    assert 999 in commands.active_tournaments
+    assert commands.active_tournaments[999].buy_in == amount
+    assert commands.credits.credits[111] == 0
+
+
+@pytest.mark.asyncio
+async def test_tournament_round_and_wait_limits_remain_clamped(mocker, commands, update, context):
+    commands.credits.credits = {111: 100}
+    context.args = ["roulette", "100", "--rounds", "999", "--wait", "999"]
+    mocker.patch("src.commands.credit_commands.core_utils.send_message", new_callable=AsyncMock)
+
+    await commands.cmd_tournament(update, context)
+
+    assert commands.active_tournaments[999].max_rounds == 50
+    assert context.job_queue.run_once.call_args.args[1] == 300
+
+
+@pytest.mark.asyncio
+async def test_poker_raise_preset_callback_resolves_short_key(commands, update, context):
+    from src.config.enums import PokerAction, TournamentState
+    from src.models.tournaments.poker_tournament import PokerActionResult, PokerTournament
+
+    amount = 10**100
+    commands.credits.credits = {111: amount}
+    tournament = PokerTournament(
+        chat_id=999,
+        thread_id=42,
+        host_user_id=111,
+        host_username="user_a",
+        credits_obj=commands.credits,
+        buy_in=amount,
+        max_rounds=5,
+        auto_runout=False,
+        auto_bot_turns=False,
+    )
+    player = tournament.players[111]
+    player.tournament_credits = amount
+    player.current_bet = 0
+    tournament.state = TournamentState.BETTING
+    tournament.current_turn_user_id = 111
+    tournament.current_street_bet = 10**99
+    tournament.min_raise_increment = 10**99
+    tournament.pot = 10**100
+    expected_raise = tournament.get_raise_presets(111)["min"]
+    tournament.process_action = MagicMock(return_value=PokerActionResult(False, "Invalid test raise"))
+    commands.active_tournaments[999] = tournament
+
+    query = MagicMock()
+    query.data = "poker:raise:min"
+    query.answer = AsyncMock()
+    update.callback_query = query
+    update.effective_user.id = 111
+
+    callback_error = None
+    try:
+        await commands.btn_poker_callback(update, context)
+    except ValueError as error:
+        callback_error = error
+
+    assert callback_error is None
+    tournament.process_action.assert_called_once_with(
+        111,
+        PokerAction.RAISE,
+        raise_to_amount=expected_raise,
+    )
+    query.answer.assert_awaited_once()
+
+

@@ -10,6 +10,7 @@ import src.core.utils as core_utils
 import src.stats.utils as stats_utils
 from src.config.constants import TIMEZONE
 from src.config.enums import Table
+from src.core.token_amount import format_token_amount
 from src.config.settings import CHAT_ID
 
 pd.options.mode.chained_assignment = None
@@ -44,7 +45,7 @@ class Holidays:
     async def gift_credits_to_all_users(self, context, holiday_name, holiday_info):
         amount = random.randint(20000, 100000)
         self.credits.give_credits_to_all(amount)
-        message = f"Dziś *{holiday_name}*, w nagrodę wszyscy otrzymują *{amount} kredytów!*\n\n{holiday_info}"
+        message = f"Dziś *{holiday_name}*, w nagrodę wszyscy otrzymują *{format_token_amount(amount)} kredytów!*\n\n{holiday_info}"
         message = stats_utils.escape_special_characters(message)
         await context.bot.send_message(
             chat_id=CHAT_ID, text=message, message_thread_id=THREAD_ID, parse_mode=telegram.constants.ParseMode.MARKDOWN_V2
