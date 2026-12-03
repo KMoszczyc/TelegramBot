@@ -15,7 +15,7 @@ from src.config.constants import (
     TOP_COUNTRIES_TIP_CALLBACK_PREFIX,
     TOP_COUNTRIES_TIP_MULTIPLIER,
 )
-from src.core.token_amount import format_token_amount
+from src.core.credit_amount import format_credit_amount
 from src.models.quizzes.base_top_list_quiz import (
     EMPTY_STRIKE_ICON,
     MAX_LAST_GUESS_LENGTH,
@@ -357,7 +357,7 @@ class TopCountriesGame(BaseTopListGame):
             "",
             f"Strikes: {self.render_strikes()}",
             f"Tips: {self.tips_given}/{self.max_tips}",
-            f"Reward: {format_token_amount(self.reward)} credits",
+            f"Reward: {format_credit_amount(self.reward)} credits",
         ]
         if self.last_guess:
             lines.append(f"Last guess: {self.last_guess}")
@@ -377,9 +377,9 @@ class TopCountriesGame(BaseTopListGame):
         reward = self.reward
         if reward <= 0:
             return f"{headlines[self.status]} No reward this time."
-        credits_part = f"You receive *{format_token_amount(reward)}* credits!"
+        credits_part = f"You receive *{format_credit_amount(reward)}* credits!"
         if total_credits is not None:
-            credits_part += f" [*{format_token_amount(total_credits)}* in total]"
+            credits_part += f" [*{format_credit_amount(total_credits)}* in total]"
         return f"{headlines[self.status]} {credits_part}"
 
     def build_tip_label(self) -> str | None:
@@ -387,7 +387,7 @@ class TopCountriesGame(BaseTopListGame):
         if not self.can_give_tip():
             return None
         next_reward = calculate_reward(self.list_size, self.correct_count, self.tips_given + 1, self.strikes)
-        return f"💡 Tip {self.tips_given + 1}/{self.max_tips} (reward → {format_token_amount(next_reward)})"
+        return f"💡 Tip {self.tips_given + 1}/{self.max_tips} (reward → {format_credit_amount(next_reward)})"
 
     def build_keyboard(self, user_id: int) -> InlineKeyboardMarkup:
         """Build the tip button keyboard, empty (which removes the button) when no tip is available."""

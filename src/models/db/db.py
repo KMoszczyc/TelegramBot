@@ -5,7 +5,6 @@ import sqlite3
 import pandas as pd
 
 import src.core.utils as core_utils
-from src.core.token_amount import token_amount_from_storage, token_amount_to_storage
 from src.config.constants import TIMEZONE
 from src.config.enums import DBSaveMode, Table
 from src.config.paths import (
@@ -48,7 +47,6 @@ class DB:
         migrate_database_on_startup(DB_PATH)
         self.conn = self.init_db()
         self.create_tables()
-        self.verify_token_amount_schema()
         # self.migrate()
 
     def init_db(self) -> sqlite3.Connection:
@@ -66,15 +64,6 @@ class DB:
 
         self.conn.executescript(schema_sql)
         self.conn.commit()
-
-    def verify_token_amount_schema(self) -> None:
-        required_columns = {"credits": "credits", "credit_history": "credit_change"}
-        for table, column in required_columns.items():
-            column_types = {row[1]: row[2].upper() for row in self.conn.execute(f"PRAGMA table_info({table})")}
-            if column_types.get(column) != "TEXT":
-                raise RuntimeError(
-                    "Database startup migration did not create TEXT token amount columns; refusing to continue."
-                )
 
     def serialize_lists(self, df: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
         """Convert list columns to JSON strings for database storage."""
@@ -181,14 +170,10 @@ class DB:
                 df_copy = self.serialize_datetimes(df_copy, ["timestamp"])
             case Table.USERS:
                 df_copy = self.serialize_lists(df_copy, ["nicknames"])
-            case Table.REACTIONS | Table.COMMANDS_USAGE | Table.CWEL:
+            case Table.REACTIONS | Table.COMMANDS_USAGE | Table.CWEL | Table.CREDIT_HISTORY:
                 df_copy = self.serialize_datetimes(df_copy, ["timestamp"])
-            case Table.CREDIT_HISTORY:
-                df_copy = self.serialize_datetimes(df_copy, ["timestamp"])
-                df_copy = self.bool_to_int(df_copy, "success")
-                df_copy["credit_change"] = df_copy["credit_change"].map(token_amount_to_storage).astype(object)
-            case Table.CREDITS:
-                df_copy["credits"] = df_copy["credits"].map(token_amount_to_storage).astype(object)
+                if table == Table.CREDIT_HISTORY:
+                    df_copy = self.bool_to_int(df_copy, "success")
             case _:
                 # default: no special handling
                 pass
@@ -244,15 +229,6 @@ class DB:
         df = self.deserialize_lists(df, ["reaction_emojis", "reaction_user_ids", "nicknames"])
         df = self.deserialize_datetimes(df, ["timestamp"])
         df = self.deserialize_bools(df, ["success"])
-
-        if table == Table.CREDITS:
-            df["credits"] = pd.Series(
-                (token_amount_from_storage(value) for value in df["credits"]), index=df.index, dtype=object
-            )
-        elif table == Table.CREDIT_HISTORY:
-            df["credit_change"] = pd.Series(
-                (token_amount_from_storage(value) for value in df["credit_change"]), index=df.index, dtype=object
-            )
 
         if table == Table.USERS:
             df = df.set_index("user_id")

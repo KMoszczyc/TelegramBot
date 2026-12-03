@@ -2,7 +2,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from src.config.enums import ArgType, DatetimeFormat, PeriodFilterMode
-from src.core.token_amount import TokenAmountAll
+from src.core.credit_amount import CreditAmountAll
 
 
 @dataclass
@@ -28,7 +28,7 @@ class CommandArgs:
     end_dt: datetime = None
     dt: datetime = None
     dt_format: DatetimeFormat = None
-    number: int | TokenAmountAll | None = None
+    number: int | CreditAmountAll | None = None
     string: str = ""
     strings: list[str] = field(default_factory=lambda: [])
     min_string_length: int = 0

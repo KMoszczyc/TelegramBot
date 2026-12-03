@@ -173,7 +173,7 @@ def test_raise_reopens_action_and_all_in_runout(poker_2p):
     assert len(poker_2p.community_cards) == 5
 
 
-def test_typed_scientific_raise_uses_exact_token_amount(poker_2p):
+def test_typed_scientific_raise_uses_exact_credit_amount(poker_2p):
     poker_2p.players[HOST_ID].tournament_credits = 10**11
     poker_2p.start_betting_round()
 

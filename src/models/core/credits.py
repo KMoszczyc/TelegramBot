@@ -5,8 +5,8 @@ import pandas as pd
 import src.core.utils as core_utils
 import src.stats.utils as stats_utils
 from src.config.constants import CREDIT_HISTORY_COLUMNS
-from src.core.token_amount import format_token_amount, token_amount_from_storage
 from src.config.enums import CreditActionType, DBSaveMode, LuckyScoreType, RouletteBetType, Table
+from src.core.credit_amount import format_credit_amount
 from src.models.data.command_args import CommandArgs
 from src.models.data.schemas import CreditHistoryRow
 
@@ -14,9 +14,7 @@ from src.models.data.schemas import CreditHistoryRow
 class Credits:
     def __init__(self, db):
         self.db = db
-        self.credits = core_utils.df_to_dict(
-            self.db.load_table(Table.CREDITS), "user_id", "credits", token_amount_from_storage
-        )
+        self.credits = core_utils.df_to_dict(self.db.load_table(Table.CREDITS), "user_id", "credits", int)
         self.credit_history_df = self.db.load_table(Table.CREDIT_HISTORY)
 
     def save_credits(self, new_entry):
@@ -43,8 +41,8 @@ class Credits:
         self.update_credit_history(user_id, new_credits, CreditActionType.GET, None, True, None)
         message = (
             f"Your luck today is: *{lucky_score_type.value}*, StaraBaba gives you "
-            f"*{format_token_amount(new_credits)} credits* today :). Now in total you have "
-            f"*{format_token_amount(self.credits[user_id])} credits*."
+            f"*{format_credit_amount(new_credits)} credits* today :). Now in total you have "
+            f"*{format_credit_amount(self.credits[user_id])} credits*."
         )
 
         return stats_utils.escape_special_characters(message)
@@ -64,7 +62,7 @@ class Credits:
             max_len_username = max(len(users_map[user_id]) for user_id, _ in sorted_credits)
             for i, (user_id, credit) in enumerate(sorted_credits):
                 username = users_map[user_id]
-                text += f"\n{i + 1}.".ljust(4) + f" {username}:".ljust(max_len_username + 5) + format_token_amount(credit)
+                text += f"\n{i + 1}.".ljust(4) + f" {username}:".ljust(max_len_username + 5) + format_credit_amount(credit)
         text += "```"
         return stats_utils.escape_special_characters(text)
 
@@ -120,7 +118,7 @@ class Credits:
         max_len_username = core_utils.max_str_length_in_list(users_map.values())
         for i, (user_id, amount) in enumerate(bet_amounts[:10]):
             username = users_map[user_id]
-            text += f"\n{i + 1}.".ljust(4) + f" {username}:".ljust(max_len_username + 5) + format_token_amount(amount)
+            text += f"\n{i + 1}.".ljust(4) + f" {username}:".ljust(max_len_username + 5) + format_credit_amount(amount)
         text += "```"
         return stats_utils.escape_special_characters(text)
 
@@ -147,7 +145,7 @@ class Credits:
         max_len_username = core_utils.max_str_length_in_list(users_map.values())
         for i, (user_id, amount) in enumerate(sorted_steal_amounts[:10]):
             username = users_map[user_id]
-            text += f"\n{i + 1}.".ljust(4) + f" {username}:".ljust(max_len_username + 5) + format_token_amount(amount)
+            text += f"\n{i + 1}.".ljust(4) + f" {username}:".ljust(max_len_username + 5) + format_credit_amount(amount)
         text += "```"
         return stats_utils.escape_special_characters(text)
 
@@ -162,13 +160,13 @@ class Credits:
         gifter_username = users_map[source_user_id]
         target_username = users_map[target_user_id]
         if amount > 1000:
-            return f"{gifter_username} gifted *{format_token_amount(amount)} credits* to *{target_username}*! A HUUUGE gift!"
+            return f"{gifter_username} gifted *{format_credit_amount(amount)} credits* to *{target_username}*! A HUUUGE gift!"
         elif amount > 300:
-            return f"{gifter_username} gifted *{format_token_amount(amount)} credits* to *{target_username}*! A really nice gift."
+            return f"{gifter_username} gifted *{format_credit_amount(amount)} credits* to *{target_username}*! A really nice gift."
         elif amount > 100:
-            return f"{gifter_username} gifted *{format_token_amount(amount)} credits* to *{target_username}*! A decent gift, could be better though."
+            return f"{gifter_username} gifted *{format_credit_amount(amount)} credits* to *{target_username}*! A decent gift, could be better though."
         elif amount > 20:
-            return f"{gifter_username} gifted only *{format_token_amount(amount)} credits* to *{target_username}*. This much credits lie on the street in Berlin and nobody picks it up."
+            return f"{gifter_username} gifted only *{format_credit_amount(amount)} credits* to *{target_username}*. This much credits lie on the street in Berlin and nobody picks it up."
         else:
             return "A pathetic amount. You call that a gift? You should be ashamed of yourself."
 
@@ -185,10 +183,10 @@ class Credits:
             self.credits[user_id] += amount
             self.credits[target_user_id] -= amount
             self.update_credit_history(user_id, amount, CreditActionType.STEAL, None, True, target_user_id)
-            return f"You've *successfully* stolen {format_token_amount(amount)} credits from *{robbed_username}*!!", True
+            return f"You've *successfully* stolen {format_credit_amount(amount)} credits from *{robbed_username}*!!", True
         else:
             self.update_credit_history(user_id, amount, CreditActionType.STEAL, None, False, target_user_id)
-            return f"You've *failed* to steal {format_token_amount(amount)} credits from *{robbed_username}*.", False
+            return f"You've *failed* to steal {format_credit_amount(amount)} credits from *{robbed_username}*.", False
 
     def validate_steal(self, target_user_id, amount, users_map):
         robbed_username = users_map[target_user_id]

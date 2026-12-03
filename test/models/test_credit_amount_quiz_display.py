@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from src.core.token_amount import format_token_amount
+from src.core.credit_amount import format_credit_amount
 from src.models.events.holidays import Holidays
 from src.models.quizzes.capital_quiz import CapitalQuiz
 from src.models.quizzes.city_quiz import CityQuiz
@@ -26,8 +26,8 @@ def test_guess_quiz_correct_messages_format_large_rewards_and_balances(quiz_type
 
     message = quiz.format_correct_message({}, DISPLAY_AMOUNT, DISPLAY_AMOUNT + 1)
 
-    assert format_token_amount(DISPLAY_AMOUNT) in message
-    assert format_token_amount(DISPLAY_AMOUNT + 1) in message
+    assert format_credit_amount(DISPLAY_AMOUNT) in message
+    assert format_credit_amount(DISPLAY_AMOUNT + 1) in message
 
 
 def test_tip_messages_format_large_reward_values():
@@ -39,8 +39,8 @@ def test_tip_messages_format_large_reward_values():
     tip = format_tip_line(1, 3, DISPLAY_AMOUNT, 50, "A hint")
     label = build_tip_label(QuizWithLargeReward, "easy", False, 0, 3)
 
-    assert format_token_amount(DISPLAY_AMOUNT) in tip
-    assert format_token_amount(DISPLAY_AMOUNT) in label
+    assert format_credit_amount(DISPLAY_AMOUNT) in tip
+    assert format_credit_amount(DISPLAY_AMOUNT) in label
 
 
 def test_top_countries_result_formats_large_total_balance():
@@ -55,7 +55,7 @@ def test_top_countries_result_formats_large_total_balance():
 
     result = game.format_result_line(total_credits=DISPLAY_AMOUNT)
 
-    assert format_token_amount(DISPLAY_AMOUNT) in result
+    assert format_credit_amount(DISPLAY_AMOUNT) in result
 
 
 def test_wordle_win_caption_formats_large_reward_and_total_balance(monkeypatch):
@@ -70,8 +70,8 @@ def test_wordle_win_caption_formats_large_reward_and_total_balance(monkeypatch):
 
     caption = WordlePresenter.build_win_caption(game, DISPLAY_AMOUNT, DISPLAY_AMOUNT + 1)
 
-    assert stats_utils.escape_special_characters(format_token_amount(DISPLAY_AMOUNT)) in caption
-    assert stats_utils.escape_special_characters(format_token_amount(DISPLAY_AMOUNT + 1)) in caption
+    assert stats_utils.escape_special_characters(format_credit_amount(DISPLAY_AMOUNT)) in caption
+    assert stats_utils.escape_special_characters(format_credit_amount(DISPLAY_AMOUNT + 1)) in caption
 
 
 @pytest.mark.asyncio
@@ -85,4 +85,4 @@ async def test_holiday_credit_announcement_formats_reward(mocker):
     await holidays.gift_credits_to_all_users(context, "holiday", "details")
 
     text = context.bot.send_message.call_args.kwargs["text"]
-    assert stats_utils.escape_special_characters(format_token_amount(DISPLAY_AMOUNT)) in text
+    assert stats_utils.escape_special_characters(format_credit_amount(DISPLAY_AMOUNT)) in text

@@ -26,7 +26,7 @@ from src.config.constants import (
 from src.config.enums import ArgType, MessageType, PokerAction, Table, TournamentState, TournamentType
 from src.core.command_logger import CommandLogger
 from src.core.job_persistance import JobPersistance
-from src.core.token_amount import format_token_amount, parse_token_amount, resolve_token_amount
+from src.core.credit_amount import format_credit_amount, parse_credit_amount, resolve_credit_amount
 from src.models.core.bot_state import BotState
 from src.models.core.credits import Credits
 from src.models.data.command_args import CommandArgs
@@ -92,7 +92,7 @@ class TournamentCommands:
 
         command_args = CommandArgs(
             args=context.args,
-            expected_args=[ArgType.TOKEN_AMOUNT],
+            expected_args=[ArgType.CREDIT_AMOUNT],
             optional=[False],
             available_named_args={"rounds": ArgType.POSITIVE_INT, "wait": ArgType.POSITIVE_INT},
             max_number=100_000_000,
@@ -112,7 +112,7 @@ class TournamentCommands:
 
         command_args = CommandArgs(
             args=context.args,
-            expected_args=[ArgType.TEXT, ArgType.TOKEN_AMOUNT],
+            expected_args=[ArgType.TEXT, ArgType.CREDIT_AMOUNT],
             optional=[False, False],
             available_named_args={"rounds": ArgType.POSITIVE_INT, "wait": ArgType.POSITIVE_INT},
             max_number=100_000_000,
@@ -171,7 +171,7 @@ class TournamentCommands:
 
         user_id = update.effective_user.id
         try:
-            buy_in = resolve_token_amount(
+            buy_in = resolve_credit_amount(
                 command_args.number,
                 all_amount=self.credits.credits.get(user_id, 0),
             )
@@ -185,7 +185,7 @@ class TournamentCommands:
                 update,
                 context,
                 MessageType.TEXT,
-                f"Not enough credits. You have {format_token_amount(current)} but need {format_token_amount(buy_in)}.",
+                f"Not enough credits. You have {format_credit_amount(current)} but need {format_credit_amount(buy_in)}.",
             )
             return
 
@@ -223,7 +223,7 @@ class TournamentCommands:
 
         header = tournament.format_header()
         message = stats_utils.escape_special_characters(
-            f"{header}\n\nBuy-in: *{format_token_amount(buy_in)}* credits | Rounds: *{max_rounds}*\n"
+            f"{header}\n\nBuy-in: *{format_credit_amount(buy_in)}* credits | Rounds: *{max_rounds}*\n"
             f"*{username}* started the tournament!\n\n"
             f"Click *Join Table* (or type *join*) within {join_timeout}s to enter, *Add Bot* for AI opponents, or *Start Game* (or type *start*) to begin!"
         )
@@ -859,7 +859,7 @@ class TournamentCommands:
         if isinstance(tournament, PokerTournament):
             if tournament.state == TournamentState.BETTING and user_id == tournament.current_turn_user_id:
                 try:
-                    raise_amount = resolve_token_amount(parse_token_amount(raw_text))
+                    raise_amount = resolve_credit_amount(parse_credit_amount(raw_text))
                 except ValueError:
                     raise_amount = None
 

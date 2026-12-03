@@ -3,6 +3,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from src.config.enums import RouletteBetType, TournamentState, TournamentType
+from src.core.credit_amount import format_credit_amount
 from src.models.tournaments.base_tournament import BaseTournament
 from src.models.tournaments.roulette_tournament import RouletteTournament
 
@@ -837,7 +838,7 @@ def test_format_round_results_shows_didnt_bet_no_standings(mocker, tournament_wi
     result = tournament_with_players.resolve_round()
     assert "Standings:" not in result
     assert "*Didn't bet:* 😴" in result
-    assert f"• Player2: *{BUY_IN}* credits" in result
+    assert f"• Player2: *{format_credit_amount(BUY_IN)}* credits" in result
 
 
 def test_no_bets_penalty(tournament_with_players):

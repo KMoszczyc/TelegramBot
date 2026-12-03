@@ -8,7 +8,7 @@ import pandas as pd
 
 from src.config.constants import MAX_INT, TIMEZONE
 from src.config.enums import ArgType, DatetimeFormat, PeriodFilterMode
-from src.core.token_amount import TokenAmountInput, parse_token_amount
+from src.core.credit_amount import CreditAmountInput, parse_credit_amount
 from src.models.data.command_args import CommandArgs
 
 log = logging.getLogger(__name__)
@@ -144,7 +144,7 @@ class ArgParser:
     @staticmethod
     def parse_arg(
         users_df, command_args_ref, arg_str, arg_type: ArgType, is_optional=False
-    ) -> tuple[str | TokenAmountInput | None, CommandArgs]:
+    ) -> tuple[str | CreditAmountInput | None, CommandArgs]:
         command_args = copy.deepcopy(command_args_ref)
         value = None
         error = ""
@@ -155,9 +155,9 @@ class ArgParser:
                 command_args, error = ArgParser.parse_period(command_args, arg_str)
             case ArgType.POSITIVE_INT:
                 value, command_args, error = ArgParser.parse_number(command_args, arg_str, positive_only=True)
-            case ArgType.TOKEN_AMOUNT:
+            case ArgType.CREDIT_AMOUNT:
                 try:
-                    value = parse_token_amount(arg_str, allow_all=command_args.allow_all_amount)
+                    value = parse_credit_amount(arg_str, allow_all=command_args.allow_all_amount)
                     command_args.number = value
                 except ValueError as e:
                     error = str(e)

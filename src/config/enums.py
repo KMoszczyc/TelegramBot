@@ -47,7 +47,7 @@ class ArgType(Enum):
     STRING = "string"
     OPTIONAL_STRING = "optional_string"
     POSITIVE_INT = "positive_int"
-    TOKEN_AMOUNT = "token_amount"
+    CREDIT_AMOUNT = "credit_amount"
     NONE = "none"
 
 

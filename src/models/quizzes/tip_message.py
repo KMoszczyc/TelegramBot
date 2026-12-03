@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 import src.stats.utils as stats_utils
-from src.core.token_amount import format_token_amount
+from src.core.credit_amount import format_credit_amount
 from src.config.constants import (
     QUIZ_TIP_CALLBACK_PREFIX,
     TELEGRAM_CAPTION_MAX_LENGTH,
@@ -42,7 +42,7 @@ def parse_tip_callback_data(data: str | None) -> int | None:
 
 def format_tip_line(tip_number: int, total_tips: int, reward: int, decrease_pct: int, tip_text: str) -> str:
     """Format a revealed tip together with the reward left after taking it."""
-    return f"💡 Tip {tip_number}/{total_tips} - [{format_token_amount(reward)} credits, -{decrease_pct}%]: {tip_text}"
+    return f"💡 Tip {tip_number}/{total_tips} - [{format_credit_amount(reward)} credits, -{decrease_pct}%]: {tip_text}"
 
 
 def build_tip_label(quiz_class, difficulty: str, continent_specified: bool, tips_given: int, total_tips: int) -> str | None:
@@ -50,7 +50,7 @@ def build_tip_label(quiz_class, difficulty: str, continent_specified: bool, tips
     if tips_given >= total_tips:
         return None
     next_reward, _ = quiz_class.get_reward(difficulty, continent_specified, tips_given + 1)
-    return f"💡 Tip {tips_given + 1}/{total_tips} (reward → {format_token_amount(next_reward)})"
+    return f"💡 Tip {tips_given + 1}/{total_tips} (reward → {format_credit_amount(next_reward)})"
 
 
 def build_tip_keyboard(user_id: int, label: str | None) -> InlineKeyboardMarkup:

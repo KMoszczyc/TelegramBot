@@ -575,7 +575,7 @@ async def test_btn_quiz_callback_formats_large_credit_balance(mocker, commands, 
 
     await commands.btn_quiz_callback(update, context)
 
-    assert "1\\.23456789e9" in mock_send.call_args.args[3]
+    assert "1\\.234\\.567\\.890" in mock_send.call_args.args[3]
 
 
 @pytest.mark.asyncio
@@ -667,7 +667,7 @@ async def test_cmd_gift_all_amount_resolves_to_full_wallet(mocker, commands, use
 
 
 @pytest.mark.asyncio
-async def test_cmd_steal_unbounded_token_amount_accepts_over_ten_million(mocker, commands, users_df, update, context):
+async def test_cmd_steal_unbounded_credit_amount_accepts_over_ten_million(mocker, commands, users_df, update, context):
     amount = 20_000_000
     commands.users_df = users_df
     commands.users_map = {111: "user_a", 222: "user_b"}
@@ -721,7 +721,7 @@ async def test_cmd_steal_waiting_message_formats_large_amount(mocker, commands, 
 
     await commands.cmd_steal_credits(update, context)
 
-    assert "1\\.23456789e9" in send_mock.call_args_list[0].args[3]
+    assert "1\\.234\\.567\\.890" in send_mock.call_args_list[0].args[3]
 
 
 @pytest.mark.asyncio
@@ -734,7 +734,7 @@ async def test_tournament_start_message_formats_large_buy_in(mocker, commands, u
 
     await commands.cmd_tournament(update, context)
 
-    assert "1\\.23456789e9" in send_mock.call_args.args[3]
+    assert "1\\.234\\.567\\.890" in send_mock.call_args.args[3]
 
 
 @pytest.mark.asyncio
@@ -747,8 +747,8 @@ async def test_tournament_buy_in_error_formats_large_balance(mocker, commands, u
 
     await commands.cmd_tournament(update, context)
 
-    assert "1.234567889e9" in send_mock.call_args.args[3]
-    assert "1.23456789e9" in send_mock.call_args.args[3]
+    assert "1.234.567.889" in send_mock.call_args.args[3]
+    assert "1.234.567.890" in send_mock.call_args.args[3]
     send_mock.assert_awaited_once()
 
 

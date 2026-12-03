@@ -4,7 +4,7 @@ import pandas as pd
 
 from src.config.constants import ROULETTE_COLORS, ROULETTE_NUMBERS
 from src.config.enums import CreditActionType, ErrorMessage, RouletteBetType
-from src.core.token_amount import format_token_amount
+from src.core.credit_amount import format_credit_amount
 
 pd.options.mode.chained_assignment = None
 pd.set_option("display.max_columns", None)
@@ -70,19 +70,19 @@ class Roulette:
             credit_change = bet_size * payout_multiplier
             message = (
                 f"The ball fell on *{n}*, which is *{result.value}*. Congrats! You won "
-                f"*{format_token_amount(credit_change)} credits* 🔥"
+                f"*{format_credit_amount(credit_change)} credits* 🔥"
             )
         elif winning_rule:
             credit_change = bet_size
             message = (
                 f"The ball fell on *{n}*, which is *{result.value}*. Congrats! You won "
-                f"*{format_token_amount(bet_size)} credits* 🔥"
+                f"*{format_credit_amount(bet_size)} credits* 🔥"
             )
         else:
             credit_change = -bet_size
             message = (
                 f"The ball fell on *{n}*, which is *{result.value}*. You lose your "
-                f"*{format_token_amount(bet_size)} credits* 🖕"
+                f"*{format_credit_amount(bet_size)} credits* 🖕"
             )
 
         self.credits.credits[user_id] += credit_change

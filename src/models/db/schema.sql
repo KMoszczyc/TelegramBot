@@ -135,7 +135,7 @@ CREATE TABLE IF NOT EXISTS credit_history (
     [timestamp] TEXT NOT NULL,
     user_id INTEGER NOT NULL,
     target_user_id INTEGER,
-    credit_change TEXT NOT NULL,
+    credit_change INTEGER NOT NULL,
     action_type TEXT NOT NULL,
     bet_type TEXT,
     success INTEGER NOT NULL,     -- 0 / 1
@@ -153,7 +153,7 @@ CREATE INDEX IF NOT EXISTS idx_credit_history_timestamp
 -- ---------------------------------------------------------
 CREATE TABLE IF NOT EXISTS credits (
     user_id INTEGER PRIMARY KEY,
-    credits TEXT NOT NULL
+    credits INTEGER NOT NULL
 );
 
 -- ---------------------------------------------------------
@@ -163,5 +163,3 @@ CREATE TABLE IF NOT EXISTS credits (
 CREATE TABLE IF NOT EXISTS updated_message_ids (
     message_id INTEGER PRIMARY KEY
 );
-
-

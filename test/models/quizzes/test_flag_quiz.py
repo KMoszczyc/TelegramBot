@@ -108,7 +108,7 @@ def test_flag_quiz_prompt_and_outcome_formatting(mock_country_dict):
     assert "Which country's flag is this?" in prompt
     assert "Difficulty: Medium" in prompt
     assert "Time to answer: 60s" in prompt
-    assert "Reward: 1500 credits" in prompt
+    assert "Reward: 1.500 credits" in prompt
     assert "Continent: Europa" in prompt
 
     timeout_msg = quiz.format_timeout_message(mock_country_dict)
@@ -120,7 +120,7 @@ def test_flag_quiz_prompt_and_outcome_formatting(mock_country_dict):
     correct_msg = quiz.format_correct_message(mock_country_dict, reward=1500, total_credits=5000)
     assert (
         correct_msg
-        == "Correct! The country is *Polska Rzeczpospolita*.\nYou receive *1500* credits! [*5000* in total]\n\nCapital: Warszawa | Continent: Europa | Population: 38,000,000"
+        == "Correct! The country is *Polska Rzeczpospolita*.\nYou receive *1.500* credits! [*5.000* in total]\n\nCapital: Warszawa | Continent: Europa | Population: 38,000,000"
     )
 
     wrong_msg = quiz.format_wrong_message(mock_country_dict)

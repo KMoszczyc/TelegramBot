@@ -112,7 +112,7 @@ def test_steal_leaderboard_sums_python_integers_without_overflow(monkeypatch):
     result = credits.show_steal_leaderboard({1: "exact", 2: "near", 3: "target"}, SimpleNamespace(user_id=None))
 
     assert result.index("exact\\:") < result.index("near\\:")
-    assert "9\\.223372036854775808e18" in result
+    assert "9\\.223\\.372\\.036\\.854\\.775\\.808" in result
 
 
 def test_roulette_tournament_payout_avoids_float_overflow():

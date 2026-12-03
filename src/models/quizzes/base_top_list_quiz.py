@@ -12,7 +12,7 @@ from typing import Any
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
-from src.core.token_amount import format_token_amount
+from src.core.credit_amount import format_credit_amount
 
 UNKNOWN_SLOT = "???"
 STRIKE_ICON = "❌"
@@ -249,8 +249,8 @@ class BaseTopListGame(ABC):
 
     def format_result_line(self, total_credits: int | None = None) -> str:
         """Summary message shown when the quiz finishes."""
-        credits_str = f" [Total: *{format_token_amount(total_credits)}* credits]" if total_credits is not None else ""
-        reward = format_token_amount(self.reward)
+        credits_str = f" [Total: *{format_credit_amount(total_credits)}* credits]" if total_credits is not None else ""
+        reward = format_credit_amount(self.reward)
         match self.status:
             case GameStatus.WON:
                 return f"🎉 *Congratulations!* You guessed all {self.list_size} items! Received *{reward}* credits!{credits_str}"
