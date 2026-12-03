@@ -300,7 +300,7 @@ async def test_completing_the_list_pays_full_reward_and_offers_replay(commands, 
     commands.credits.update_credits.assert_called_once_with(user_id=111, credit_change=75000, action_type=CreditActionType.QUIZ)
     kwargs = last_edit(context)
     assert "Perfect" in kwargs["text"]
-    assert "4000" in kwargs["text"]
+    assert "4\\.000" in kwargs["text"]
     assert kwargs["reply_markup"].inline_keyboard[0][0].callback_data == "quizreplay:topcountries:111"
     assert 111 not in commands.bot_state.top_countries_quiz_cache
 

@@ -173,6 +173,35 @@ def test_raise_reopens_action_and_all_in_runout(poker_2p):
     assert len(poker_2p.community_cards) == 5
 
 
+def test_typed_scientific_raise_uses_exact_credit_amount(poker_2p):
+    poker_2p.players[HOST_ID].tournament_credits = 10**11
+    poker_2p.start_betting_round()
+
+    response = poker_2p.handle_game_message(HOST_ID, "1e10")
+
+    assert response is not None
+    assert poker_2p.players[HOST_ID].current_bet == 10**10
+
+
+def test_raise_preset_callback_data_stays_short_for_huge_stacks(poker_2p):
+    player = poker_2p.players[HOST_ID]
+    player.tournament_credits = 10**100
+    player.current_bet = 0
+    poker_2p.state = TournamentState.BETTING
+    poker_2p.current_turn_user_id = HOST_ID
+    poker_2p.current_street_bet = 10**99
+    poker_2p.min_raise_increment = 10**99
+    poker_2p.pot = 10**100
+
+    keyboard = poker_2p.build_table_keyboard()
+    callbacks = [button.callback_data for row in keyboard.inline_keyboard for button in row]
+    raise_callbacks = [callback for callback in callbacks if callback.startswith("poker:raise:")]
+
+    assert raise_callbacks
+    assert all(len(callback.encode()) <= 64 for callback in raise_callbacks)
+    assert set(raise_callbacks) <= {"poker:raise:min", "poker:raise:half_pot", "poker:raise:pot"}
+
+
 def test_side_pots_short_stack_all_in(poker_3p):
     poker_3p.players[HOST_ID].tournament_credits = 30
     poker_3p.players[USER_2].tournament_credits = 100

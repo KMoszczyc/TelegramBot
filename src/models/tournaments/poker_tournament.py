@@ -17,6 +17,7 @@ from src.config.constants import (
     TOURNAMENT_LOBBY_CALLBACK_PREFIX,
 )
 from src.config.enums import PokerAction, PokerHandRank, PokerStreet, TournamentState, TournamentType
+from src.core.credit_amount import CreditAmount
 from src.models.games.poker_hand import Card, EvaluatedHand, create_shuffled_deck, evaluate_best_hand
 from src.models.tournaments.base_tournament import BaseTournament, TournamentPlayer
 
@@ -145,8 +146,8 @@ class PokerTournament(BaseTournament):
 
         Blinds remain flat across all rounds, and ante is disabled (0).
         """
-        sb = max(1, round(self.buy_in * POKER_INITIAL_SB_RATIO))
-        bb = max(sb * 2, round(self.buy_in * POKER_INITIAL_BB_RATIO))
+        sb = max(1, CreditAmount.round_credit_amount(self.buy_in, POKER_INITIAL_SB_RATIO))
+        bb = max(sb * 2, CreditAmount.round_credit_amount(self.buy_in, POKER_INITIAL_BB_RATIO))
         ante = 0
         return sb, bb, ante
 
@@ -291,7 +292,9 @@ class PokerTournament(BaseTournament):
 
         min_raise_to = self.current_street_bet + max(1, self.min_raise_increment)
         pot_after_call = self.pot + to_call
-        half_pot_raise_to = self.current_street_bet + max(self.min_raise_increment, round(pot_after_call * 0.5))
+        half_pot_raise_to = self.current_street_bet + max(
+            self.min_raise_increment, CreditAmount.round_credit_amount(pot_after_call, 0.5)
+        )
         pot_raise_to = self.current_street_bet + max(self.min_raise_increment, pot_after_call)
 
         presets: dict[str, int] = {}
@@ -343,7 +346,7 @@ class PokerTournament(BaseTournament):
 
         elif action == PokerAction.CHECK:
             if to_call > 0:
-                return PokerActionResult(False, f"Cannot check — *{to_call}* credits needed to call.")
+                return PokerActionResult(False, f"Cannot check — *{CreditAmount.format_credit_amount(to_call)}* credits needed to call.")
             player.acted_this_street = True
             player.last_action_label = f"Check{suffix}"
             self.street_action_log.append(f"✅ *{player.username}* checks{suffix}")
@@ -354,27 +357,27 @@ class PokerTournament(BaseTournament):
             added = self._post_forced_bet(player, to_call, count_as_street_bet=True)
             player.acted_this_street = True
             if player.all_in:
-                player.last_action_label = f"All-In {player.current_bet}"
-                self.street_action_log.append(f"🔥 *{player.username}* calls All-In (*{added}*){suffix}")
+                player.last_action_label = f"All-In {CreditAmount.format_credit_amount(player.current_bet)}"
+                self.street_action_log.append(f"🔥 *{player.username}* calls All-In (*{CreditAmount.format_credit_amount(added)}*){suffix}")
             else:
-                player.last_action_label = f"Call {added}{suffix}"
-                self.street_action_log.append(f"📞 *{player.username}* calls *{added}*{suffix}")
+                player.last_action_label = f"Call {CreditAmount.format_credit_amount(added)}{suffix}"
+                self.street_action_log.append(f"📞 *{player.username}* calls *{CreditAmount.format_credit_amount(added)}*{suffix}")
 
         elif action == PokerAction.ALL_IN:
             if player.tournament_credits <= 0:
                 return PokerActionResult(False, "You have no credits left to bet.")
             added = self._post_forced_bet(player, player.tournament_credits, count_as_street_bet=True)
             player.acted_this_street = True
-            player.last_action_label = f"All-In {player.current_bet}"
+            player.last_action_label = f"All-In {CreditAmount.format_credit_amount(player.current_bet)}"
             if player.current_bet > self.current_street_bet:
                 raise_diff = player.current_bet - self.current_street_bet
                 if raise_diff >= self.min_raise_increment:
                     self.min_raise_increment = raise_diff
                 self.current_street_bet = player.current_bet
                 self._invalidate_other_players_on_raise(user_id)
-                self.street_action_log.append(f"🔥 *{player.username}* goes All-In to *{player.current_bet}*!")
+                self.street_action_log.append(f"🔥 *{player.username}* goes All-In to *{CreditAmount.format_credit_amount(player.current_bet)}*!")
             else:
-                self.street_action_log.append(f"🔥 *{player.username}* calls All-In (*{added}*)!")
+                self.street_action_log.append(f"🔥 *{player.username}* calls All-In (*{CreditAmount.format_credit_amount(added)}*)!")
 
         elif action == PokerAction.RAISE:
             if player.tournament_credits <= to_call:
@@ -385,7 +388,7 @@ class PokerTournament(BaseTournament):
             if target >= max_street_bet:
                 return self.process_action(user_id, PokerAction.ALL_IN, is_timeout=is_timeout, is_premove=is_premove)
             if target < min_raise_to:
-                return PokerActionResult(False, f"Minimum raise is to *{min_raise_to}* credits.")
+                return PokerActionResult(False, f"Minimum raise is to *{CreditAmount.format_credit_amount(min_raise_to)}* credits.")
 
             needed = target - player.current_bet
             self._post_forced_bet(player, needed, count_as_street_bet=True)
@@ -393,9 +396,9 @@ class PokerTournament(BaseTournament):
             self.min_raise_increment = max(self.min_raise_increment, raise_diff)
             self.current_street_bet = player.current_bet
             player.acted_this_street = True
-            player.last_action_label = f"Raise {player.current_bet}"
+            player.last_action_label = f"Raise {CreditAmount.format_credit_amount(player.current_bet)}"
             self._invalidate_other_players_on_raise(user_id)
-            self.street_action_log.append(f"⬆️ *{player.username}* raises to *{player.current_bet}*")
+            self.street_action_log.append(f"⬆️ *{player.username}* raises to *{CreditAmount.format_credit_amount(player.current_bet)}*")
 
         player.bet_history.append((self.round_number, self.street.value, action.value, player.current_bet))
         return self._advance_after_action()
@@ -483,7 +486,8 @@ class PokerTournament(BaseTournament):
             return PokerAction.CHECK, None
 
         pot_odds = to_call / max(1, self.pot + to_call)
-        stack_ratio = to_call / max(1, bot.tournament_credits)
+        stack = max(1, bot.tournament_credits)
+        stack_ratio = min(to_call, stack * 3) / stack
         call_threshold = min(0.75, 0.24 + pot_odds * 0.65 + stack_ratio * 0.18)
 
         if strength >= 0.78 and presets and stack_ratio < 0.6:
@@ -793,15 +797,18 @@ class PokerTournament(BaseTournament):
         winner.biggest_pot_won = max(winner.biggest_pot_won, self.pot)
 
         net_winner = self.pot - winner.total_hand_bet
-        winner.last_action_label = f"Won +{net_winner}"
+        winner.last_action_label = f"Won +{CreditAmount.format_credit_amount(net_winner)}"
 
-        summary_lines = [f"🏆 *{winner.username}* wins pot of *{self.pot}* (*+{net_winner}* net chips) — all others folded!"]
+        summary_lines = [
+            f"🏆 *{winner.username}* wins pot of *{CreditAmount.format_credit_amount(self.pot)}* "
+            f"(*+{CreditAmount.format_credit_amount(net_winner)}* net chips) — all others folded!"
+        ]
         for p in self.players.values():
             if p.in_current_hand and p.user_id != winner_uid:
                 loss = p.total_hand_bet
-                p.last_action_label = f"Fold (-{loss})" if loss > 0 else "Fold"
+                p.last_action_label = f"Fold (-{CreditAmount.format_credit_amount(loss)})" if loss > 0 else "Fold"
                 if loss > 0:
-                    summary_lines.append(f"• {p.username} (-{loss} chips)")
+                    summary_lines.append(f"• {p.username} (-{CreditAmount.format_credit_amount(loss)} chips)")
 
         self.last_hand_summary = "\n".join(summary_lines)
 
@@ -844,18 +851,29 @@ class PokerTournament(BaseTournament):
                 p.hands_won += 1
                 p.correct_bets += 1
                 p.biggest_pot_won = max(p.biggest_pot_won, won)
-                p.last_action_label = f"Won +{net}" if net >= 0 else f"Won {won} ({net})"
+                p.last_action_label = (
+                    f"Won +{CreditAmount.format_credit_amount(net)}"
+                    if net >= 0
+                    else f"Won {CreditAmount.format_credit_amount(won)} ({CreditAmount.format_credit_amount(net)})"
+                )
+                net_sign = "+" if net >= 0 else ""
                 summary_lines.append(
-                    f"🏆 *{p.username}* ({cards_str}) — *{p.best_hand_desc}* → won *{won}* pot (*{'+' if net >= 0 else ''}{net}* net chips)"
+                    f"🏆 *{p.username}* ({cards_str}) — *{p.best_hand_desc}* → "
+                    f"won *{CreditAmount.format_credit_amount(won)}* pot "
+                    f"(*{net_sign}{CreditAmount.format_credit_amount(net)}* net chips)"
                 )
             else:
                 loss = p.total_hand_bet
-                p.last_action_label = f"{p.best_hand_desc} (-{loss})" if loss > 0 else p.best_hand_desc
-                summary_lines.append(f"• {p.username} ({cards_str}) — {p.best_hand_desc} (-{loss} chips)")
+                p.last_action_label = (
+                    f"{p.best_hand_desc} (-{CreditAmount.format_credit_amount(loss)})" if loss > 0 else p.best_hand_desc
+                )
+                summary_lines.append(
+                    f"• {p.username} ({cards_str}) — {p.best_hand_desc} (-{CreditAmount.format_credit_amount(loss)} chips)"
+                )
 
         folded_losers = [p for p in self.players.values() if p.in_current_hand and p.folded and p.total_hand_bet > 0]
         for p in folded_losers:
-            summary_lines.append(f"• {p.username} (Folded, -{p.total_hand_bet} chips)")
+            summary_lines.append(f"• {p.username} (Folded, -{CreditAmount.format_credit_amount(p.total_hand_bet)} chips)")
 
         self.last_hand_summary = "\n".join(summary_lines)
 
@@ -891,18 +909,19 @@ class PokerTournament(BaseTournament):
             f"🃏 Your Hole Cards:\n{hole_str}\n\n"
             f"🂠 Board: {board_str}\n"
             f"✨ Best Hand: {best.description}\n"
-            f"💰 Stack: {player.tournament_credits} credits"
+            f"💰 Stack: {CreditAmount.format_credit_amount(player.tournament_credits)} credits"
         )
 
     def format_table_caption(self) -> str:
         """Build the Markdown caption shown below the poker table photo."""
         sb, bb, ante = self.get_blinds_and_ante()
-        ante_str = f" | Ante: *{ante}*" if ante > 0 else ""
+        ante_str = f" | Ante: *{CreditAmount.format_credit_amount(ante)}*" if ante > 0 else ""
         board_str = " ".join(f"*{c.emoji_str}*" for c in self.community_cards) if self.community_cards else "Waiting for Flop..."
 
         lines = [
             f"{self.format_header()} • *{self.street.value}*",
-            f"💰 Pot: *{self.pot}* | Blinds: *{sb}/{bb}*{ante_str}",
+            f"💰 Pot: *{CreditAmount.format_credit_amount(self.pot)}* | Blinds: "
+            f"*{CreditAmount.format_credit_amount(sb)}/{CreditAmount.format_credit_amount(bb)}*{ante_str}",
             f"🂠 Board: {board_str}",
         ]
 
@@ -916,14 +935,14 @@ class PokerTournament(BaseTournament):
         elif self.state == TournamentState.BETTING and self.current_turn_user_id is not None:
             turn_player = self.players[self.current_turn_user_id]
             to_call = self.get_to_call(self.current_turn_user_id)
-            call_info = f"*{to_call}* to call" if to_call > 0 else "Check or Bet"
+            call_info = f"*{CreditAmount.format_credit_amount(to_call)}* to call" if to_call > 0 else "Check or Bet"
             if turn_player.is_bot:
                 lines.append(
-                    f"\n🤖 *BOT TURN:* *{turn_player.username}* is thinking... ({call_info} | Chips: *{turn_player.tournament_credits}*)"
+                    f"\n🤖 *BOT TURN:* *{turn_player.username}* is thinking... ({call_info} | Chips: *{CreditAmount.format_credit_amount(turn_player.tournament_credits)}*)"
                 )
             else:
                 lines.append(
-                    f"\n🎯 *YOUR TURN:* *{turn_player.username}* ({call_info} | Chips: *{turn_player.tournament_credits}*)\n"
+                    f"\n🎯 *YOUR TURN:* *{turn_player.username}* ({call_info} | Chips: *{CreditAmount.format_credit_amount(turn_player.tournament_credits)}*)\n"
                     f"⏱ {POKER_TURN_TIMEOUT_SECONDS}s timer — use buttons below or type a custom raise amount"
                 )
         elif self.state == TournamentState.ROUND_RESULT:
@@ -946,7 +965,7 @@ class PokerTournament(BaseTournament):
             [
                 [
                     InlineKeyboardButton(
-                        f"💺 Join Table ({self.buy_in})",
+                        f"💺 Join Table ({CreditAmount.format_credit_amount(self.buy_in)})",
                         callback_data=f"{TOURNAMENT_LOBBY_CALLBACK_PREFIX}join",
                     ),
                     InlineKeyboardButton(
@@ -976,11 +995,13 @@ class PokerTournament(BaseTournament):
                 check_call_btn = InlineKeyboardButton("✅ Check", callback_data=f"{POKER_CALLBACK_PREFIX}check")
             elif to_call >= player.tournament_credits:
                 check_call_btn = InlineKeyboardButton(
-                    f"🔥 Call All-In ({player.tournament_credits})",
+                    f"🔥 Call All-In ({CreditAmount.format_credit_amount(player.tournament_credits)})",
                     callback_data=f"{POKER_CALLBACK_PREFIX}all_in",
                 )
             else:
-                check_call_btn = InlineKeyboardButton(f"📞 Call {to_call}", callback_data=f"{POKER_CALLBACK_PREFIX}call")
+                check_call_btn = InlineKeyboardButton(
+                    f"📞 Call {CreditAmount.format_credit_amount(to_call)}", callback_data=f"{POKER_CALLBACK_PREFIX}call"
+                )
 
             rows.append(
                 [
@@ -1003,15 +1024,15 @@ class PokerTournament(BaseTournament):
                             amt = presets[key]
                             raise_row.append(
                                 InlineKeyboardButton(
-                                    f"{label_map[key]} ({amt})",
-                                    callback_data=f"{POKER_CALLBACK_PREFIX}raise:{amt}",
+                                    f"{label_map[key]} ({CreditAmount.format_credit_amount(amt)})",
+                                    callback_data=f"{POKER_CALLBACK_PREFIX}raise:{key}",
                                 )
                             )
                     if "all_in" in presets:
                         amt = presets["all_in"]
                         raise_row.append(
                             InlineKeyboardButton(
-                                f"🔥 All-In ({amt})",
+                                f"🔥 All-In ({CreditAmount.format_credit_amount(amt)})",
                                 callback_data=f"{POKER_CALLBACK_PREFIX}all_in",
                             )
                         )
@@ -1036,10 +1057,11 @@ class PokerTournament(BaseTournament):
         """Allow the active turn player to type a custom integer raise amount in chat."""
         if self.state != TournamentState.BETTING or user_id != self.current_turn_user_id:
             return None
-        cleaned = text.strip()
-        if not cleaned.isdigit():
+        try:
+            amount = CreditAmount.resolve_credit_amount(CreditAmount.parse_credit_amount(text.strip()))
+        except ValueError:
             return None
-        amount = int(cleaned)
+
         res = self.process_action(user_id, PokerAction.RAISE, raise_to_amount=amount)
         return res.message
 
@@ -1071,7 +1093,7 @@ class PokerTournament(BaseTournament):
             lines.append(f"• Most hands won: *{most_wins.username}* ({most_wins.hands_won} hands)")
         biggest_pot_player = max(self.players.values(), key=lambda p: p.biggest_pot_won, default=None)
         if biggest_pot_player and biggest_pot_player.biggest_pot_won > 0:
-            lines.append(f"• Biggest pot won: *{biggest_pot_player.username}* (*{biggest_pot_player.biggest_pot_won}* credits)")
+            lines.append(f"• Biggest pot won: *{biggest_pot_player.username}* (*{CreditAmount.format_credit_amount(biggest_pot_player.biggest_pot_won)}* credits)")
         lines.append(f"• Total hands played: *{self.round_number}*")
         return "\n".join(lines)
 
@@ -1081,5 +1103,5 @@ class PokerTournament(BaseTournament):
         lines = ["*Standings:*"]
         for i, p in enumerate(sorted_players, 1):
             status = "" if p.tournament_credits > 0 else " 💀"
-            lines.append(f"{i}. {p.username}: *{p.tournament_credits}* chips{status}")
+            lines.append(f"{i}. {p.username}: *{CreditAmount.format_credit_amount(p.tournament_credits)}* chips{status}")
         return "\n".join(lines)

@@ -8,6 +8,7 @@ import pandas as pd
 
 from src.config.constants import MAX_INT, TIMEZONE
 from src.config.enums import ArgType, DatetimeFormat, PeriodFilterMode
+from src.core.credit_amount import CreditAmount, CreditAmountInput
 from src.models.data.command_args import CommandArgs
 
 log = logging.getLogger(__name__)
@@ -141,7 +142,9 @@ class ArgParser:
         return text.startswith("[") and text.endswith("]")
 
     @staticmethod
-    def parse_arg(users_df, command_args_ref, arg_str, arg_type: ArgType, is_optional=False) -> tuple[str | int, CommandArgs]:
+    def parse_arg(
+        users_df, command_args_ref, arg_str, arg_type: ArgType, is_optional=False
+    ) -> tuple[str | CreditAmountInput | None, CommandArgs]:
         command_args = copy.deepcopy(command_args_ref)
         value = None
         error = ""
@@ -152,6 +155,13 @@ class ArgParser:
                 command_args, error = ArgParser.parse_period(command_args, arg_str)
             case ArgType.POSITIVE_INT:
                 value, command_args, error = ArgParser.parse_number(command_args, arg_str, positive_only=True)
+            case ArgType.CREDIT_AMOUNT:
+                try:
+                    value = CreditAmount.parse_credit_amount(arg_str, allow_all=command_args.allow_all_amount)
+                    command_args.number = value
+                except ValueError as e:
+                    error = str(e)
+                    log.error(error)
             case ArgType.STRING | ArgType.TEXT | ArgType.TEXT_MULTISPACED:
                 value, command_args, error = ArgParser.parse_string(command_args, arg_str)
             case _:

@@ -3,6 +3,7 @@ import logging
 import pandas as pd
 
 from src.models.quizzes.base_guess_quiz import BaseGuessQuiz
+from src.core.credit_amount import CreditAmount
 from src.models.quizzes.flag_quiz import FlagQuiz
 
 log = logging.getLogger(__name__)
@@ -71,9 +72,9 @@ class CapitalQuiz(BaseGuessQuiz):
         display_name = FlagQuiz().get_display_name(item)
         target_name = self.get_display_name(item)
         desc = self.get_description(item)
-        credits_part = f"You receive *{reward}* credits!"
+        credits_part = f"You receive *{CreditAmount.format_credit_amount(reward)}* credits!"
         if total_credits is not None:
-            credits_part += f" [*{total_credits}* in total]"
+            credits_part += f" [*{CreditAmount.format_credit_amount(total_credits)}* in total]"
         return f"Correct! The capital of *{display_name}* is *{target_name}*.\n{credits_part}\n\n{desc}"
 
     def format_wrong_message(self, item: dict | pd.Series, **kwargs) -> str:

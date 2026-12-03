@@ -407,3 +407,41 @@ def test_play_drains_all_credits(mocker, roulette):
     assert success is False
     assert credit_change == -100
     assert roulette.credits.credits[USER_ID] == 0
+
+
+def test_green_roulette_payout_is_exact_for_huge_amounts(roulette):
+    amount = 10**400
+    roulette.credits.credits[USER_ID] = amount
+
+    credit_change, _, success = roulette.apply_bet(
+        n=0,
+        result=RouletteBetType.GREEN,
+        user_id=USER_ID,
+        bet_size=amount,
+        winning_rule=True,
+        bet_type=RouletteBetType.GREEN,
+        special_rule=True,
+        payout_multiplier=35,
+    )
+
+    assert success is True
+    assert credit_change == amount * 35
+    assert roulette.credits.credits[USER_ID] == amount * 36
+
+
+def test_roulette_loss_is_exact_for_huge_amounts(roulette):
+    amount = 10**400
+    roulette.credits.credits[USER_ID] = amount
+
+    credit_change, _, success = roulette.apply_bet(
+        n=1,
+        result=RouletteBetType.RED,
+        user_id=USER_ID,
+        bet_size=amount,
+        winning_rule=False,
+        bet_type=RouletteBetType.BLACK,
+    )
+
+    assert success is False
+    assert credit_change == -amount
+    assert roulette.credits.credits[USER_ID] == 0

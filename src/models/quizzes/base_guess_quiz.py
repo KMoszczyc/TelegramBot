@@ -2,6 +2,8 @@ from abc import ABC, abstractmethod
 
 import pandas as pd
 
+from src.core.credit_amount import CreditAmount
+
 
 class BaseGuessQuiz(ABC):
     REWARD_LEVELS: dict[str, int]
@@ -67,7 +69,10 @@ class BaseGuessQuiz(ABC):
     ) -> str:
         """Format the initial prompt/caption displayed when the quiz starts."""
         reward, _ = self.get_reward(difficulty, filter_specified, 0)
-        base_text = f"Difficulty: {difficulty.replace('_', ' ').title()}\nTime to answer: {timeout_seconds}s\nReward: {reward} credits"
+        base_text = (
+            f"Difficulty: {difficulty.replace('_', ' ').title()}\nTime to answer: {timeout_seconds}s\n"
+            f"Reward: {CreditAmount.format_credit_amount(reward)} credits"
+        )
         if title:
             base_text = f"{title}\n{base_text}"
 

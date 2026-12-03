@@ -19,6 +19,7 @@ from src.config.paths import (
     USERS_PATH,
 )
 from src.models.core.credits import Credits
+from src.models.db.migration_runner import migrate_database_on_startup
 
 log = logging.getLogger(__name__)
 
@@ -43,6 +44,7 @@ class DB:
         Establishes a SQLite connection with a 30-second timeout and no isolation level
         (autocommit mode), then creates all necessary tables from the schema file.
         """
+        migrate_database_on_startup(DB_PATH)
         self.conn = self.init_db()
         self.create_tables()
         # self.migrate()

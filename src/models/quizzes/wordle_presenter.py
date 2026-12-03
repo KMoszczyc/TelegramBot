@@ -10,6 +10,7 @@ from typing import ClassVar
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 import src.stats.utils as stats_utils
+from src.core.credit_amount import CreditAmount
 from src.config.constants import (
     TELEGRAM_CAPTION_MAX_LENGTH,
     WORDLE_SURRENDER_CALLBACK_PREFIX,
@@ -74,7 +75,7 @@ class WordlePresenter:
         base_caption = (
             f"🎉 *CONGRATULATIONS! You guessed the word:* *{game.target_word.upper()}*!\n\n"
             f"🎯 Guesses used: *{len(game.guesses)}/{game.max_tries}*\n"
-            f"💰 Reward: *+{reward}* credits (Total: *{user_credits}*)"
+            f"💰 Reward: *+{CreditAmount.format_credit_amount(reward)}* credits (Total: *{CreditAmount.format_credit_amount(user_credits)}*)"
         )
         quote_block = cls.build_quote_block(game)
         return cls._clamp_caption(stats_utils.escape_special_characters(base_caption) + quote_block)

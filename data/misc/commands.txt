@@ -1,7 +1,7 @@
 addnickname - (new_nickname) add a new nickname
 all - ping all users
 bartosiak - text_filter or [regex] - Best of our favourite geopolitician Jacek Bartosiak
-bet - (bet_type[red, black, green, even, odd, high, low..], bet_size[int]) - european roulette
+bet - (bet_type[red, black, green, even, odd, high, low..], amount[int|scientific|all]) - european roulette; all wagers your available balance.
 betleaderboard - show TOP bets leaderboard, either failed or successful
 boczek - username  - nasty epithets about Arnold Boczek, a character from Świat Według Kiepskich
 bible - (text_filter, --all, --num[int], --count[int]) - just a whole focking bible
@@ -15,7 +15,7 @@ europejskafirma - text_filter or [regex] - Best of our favourite twitter shitpos
 fun - (period[?]) fun metric for all users
 funchart - (username[?], period[?]) fun metric chart
 getcredits - get your daily credits depending on /starababa decision
-gift - (username, amount[int]) give credits to another user
+gift - (username, amount[int|scientific|all]) give credits to another user; all transfers your full balance.
 guesscapital - (--continent, --difficulty) - guess the capital city from the country flag
 guesscity - (--country, --continent, --district, --difficulty) - guess the city from compass directions of other cities
 guessperson - (--category, --difficulty) - guess the person based on his place and date of birth and death
@@ -32,7 +32,7 @@ likechart - (username[?], period[?]) display number of reactions received per da
 monologuechart - (username[?], period[?], --acc) calculate monologue index
 ozjasz - text_filter or [regex] - Best of Cyborg aus der Zukunft
 play - (url, --start_time, --duration, --full) play a song from youtube. By default its played to a random video note
-poker - (buy_in[int], --rounds[int], --wait[seconds]) - start a multiplayer Texas Hold'em Poker game with an interactive table and casino bonus.
+poker - (buy_in[int|scientific|all], --rounds[int], --wait[seconds]) - start Texas Hold'em; typed raises accept scientific notation.
 quiz - (--category, --type[boolean|multiple], --difficulty[easy|medium|hard]) using https://opentdb.com/ we've got few thousands of questions that give you credits (or take them away)
 relgraph - (period[?], user[?]) - Network graph of combined user reaction counts in chat
 remindme - (period, text) - remind me of something in the future
@@ -42,7 +42,7 @@ sadmessages - (username[?], period[?]) top sad messages sorted by a number of re
 setusername - (new_username) set your new username
 spamchart - (username[?], period[?]) display number of messages per day per user
 starababa - from the current date f.e: 20240709 and your user_id your luck is determined
-steal - (username, amount[int]) steal credits from another user, the more you try to steal, the lesser probability of success
+steal - (username, amount[int|scientific]) steal credits from another user; all is unsupported, and larger attempts have lower success probability.
 stealgraph - (username[?], period[?], --all_attempts) - Network graph of combined user steal counts in chat.
 stealleaderboard - (username[?], period[?]) - show summed up successful steals leaderboard
 summary - (username[?], period[?]) summary of chat stats
@@ -52,7 +52,7 @@ topgifs - (username[?], period[?])
 topmemes - (username[?], period[?])
 topmessages - (username[?], period[?], --text[string]
 topvideos - (username[?], period[?]) 
-tournament - (tournament_type[roulette|poker], buy_in[int], --rounds[int], --wait[seconds] ) - start a tournament. Players that want to join must type "join" (or click Join). Person who started the tournament can type "start" (or click Start) to begin early.
+tournament - (type[roulette|poker], buy_in[int|scientific|all], --rounds[int], --wait[seconds]) - start a tournament; roulette bets accept scientific amounts and all (remaining stack). rounds/wait limits are unchanged.
 tvp - text_filter or [regex] - all TVP headlines, from the past few years
 tvp_latest - text_filter or [regex] - latest TVP headlines
 tusk - text_filter or [regex] - epic TVP Tusk reference
