@@ -5,7 +5,7 @@ from typing import Any
 
 from src.config.constants import MIN_TOURNAMENT_PLAYERS
 from src.config.enums import CreditActionType, TournamentState, TournamentType
-from src.core.credit_amount import floor_credit_amount, format_credit_amount
+from src.core.credit_amount import CreditAmount
 
 
 @dataclass
@@ -105,8 +105,8 @@ class BaseTournament(ABC):
         if user_id not in self.credits.credits or self.credits.credits[user_id] < self.buy_in:
             current = self.credits.credits.get(user_id, 0)
             return (
-                f"Not enough credits. You have *{format_credit_amount(current)}* but the buy-in is "
-                f"*{format_credit_amount(self.buy_in)}*.",
+                f"Not enough credits. You have *{CreditAmount.format_credit_amount(current)}* but the buy-in is "
+                f"*{CreditAmount.format_credit_amount(self.buy_in)}*.",
                 False,
             )
 
@@ -143,7 +143,7 @@ class BaseTournament(ABC):
         lines = ["*Standings:*"]
         for i, p in enumerate(sorted_players, 1):
             status = "" if p.tournament_credits > 0 else " 💀"
-            lines.append(f"{i}. {p.username}: *{format_credit_amount(p.tournament_credits)}* credits{status}")
+            lines.append(f"{i}. {p.username}: *{CreditAmount.format_credit_amount(p.tournament_credits)}* credits{status}")
         return "\n".join(lines)
 
     def get_active_player_count(self) -> int:
@@ -186,7 +186,7 @@ class BaseTournament(ABC):
             else:
                 multiplier = self._get_multiplier(place, n)
 
-            payout = floor_credit_amount(player.tournament_credits, multiplier)
+            payout = CreditAmount.floor_credit_amount(player.tournament_credits, multiplier)
             payouts[player.user_id] = payout
 
         return payouts
@@ -243,8 +243,8 @@ class BaseTournament(ABC):
                 penalty_note = " ⚠️ MIRROR BETS PENALTY"
 
             lines.append(
-                f"{medal} *{place + 1}.* {player.username} — *{format_credit_amount(player.tournament_credits)}* credits "
-                f"(x{multiplier} → *{format_credit_amount(payout)}*) | Accuracy: {accuracy}{penalty_note}"
+                f"{medal} *{place + 1}.* {player.username} — *{CreditAmount.format_credit_amount(player.tournament_credits)}* credits "
+                f"(x{multiplier} → *{CreditAmount.format_credit_amount(payout)}*) | Accuracy: {accuracy}{penalty_note}"
             )
 
         penalties_msg = []

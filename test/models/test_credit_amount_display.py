@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 
 from src.config.enums import CreditActionType, LuckyScoreType, PokerStreet, RouletteBetType, TournamentState
-from src.core.credit_amount import format_credit_amount, parse_credit_amount
+from src.core.credit_amount import CreditAmount
 from src.models.core.credits import Credits
 from src.models.games.roulette import Roulette
 from src.models.tournaments.poker_table_renderer import render_poker_table
@@ -43,8 +43,8 @@ def test_credit_balance_and_daily_reward_messages_format_large_amounts(monkeypat
     leaderboard = credits.show_credit_leaderboard({USER_ID: "large"})
     daily_message = credits.get_daily_credits(USER_ID)
 
-    assert stats_utils.escape_special_characters(format_credit_amount(DISPLAY_AMOUNT)) in leaderboard
-    assert stats_utils.escape_special_characters(format_credit_amount(DISPLAY_AMOUNT + 50_000)) in daily_message
+    assert stats_utils.escape_special_characters(CreditAmount.format_credit_amount(DISPLAY_AMOUNT)) in leaderboard
+    assert stats_utils.escape_special_characters(CreditAmount.format_credit_amount(DISPLAY_AMOUNT + 50_000)) in daily_message
 
 
 def test_gift_and_steal_messages_format_large_amounts(monkeypatch):
@@ -65,8 +65,8 @@ def test_gift_and_steal_messages_format_large_amounts(monkeypatch):
         {USER_ID: "giver", TARGET_ID: "target"},
     )
 
-    assert format_credit_amount(DISPLAY_AMOUNT) in gift_message
-    assert format_credit_amount(DISPLAY_AMOUNT) in steal_message
+    assert CreditAmount.format_credit_amount(DISPLAY_AMOUNT) in gift_message
+    assert CreditAmount.format_credit_amount(DISPLAY_AMOUNT) in steal_message
     assert success is True
 
 
@@ -96,7 +96,7 @@ def test_bet_and_steal_leaderboards_format_large_amounts(monkeypatch):
         {USER_ID: "large", TARGET_ID: "target"}, SimpleNamespace(user_id=None)
     )
 
-    escaped_amount = stats_utils.escape_special_characters(format_credit_amount(DISPLAY_AMOUNT))
+    escaped_amount = stats_utils.escape_special_characters(CreditAmount.format_credit_amount(DISPLAY_AMOUNT))
     assert escaped_amount in bet_text
     assert escaped_amount in steal_text
 
@@ -117,7 +117,7 @@ def test_roulette_result_formats_large_winnings():
     )
 
     assert success is True
-    assert format_credit_amount(DISPLAY_AMOUNT * 35) in message
+    assert CreditAmount.format_credit_amount(DISPLAY_AMOUNT * 35) in message
 
 
 def test_roulette_tournament_bets_and_results_format_large_amounts(monkeypatch):
@@ -131,9 +131,9 @@ def test_roulette_tournament_bets_and_results_format_large_amounts(monkeypatch):
     monkeypatch.setattr("src.models.tournaments.roulette_tournament.random.choice", lambda _values: 1)
     round_result = tournament.resolve_round()
 
-    assert format_credit_amount(DISPLAY_AMOUNT) in bet_message
-    assert format_credit_amount(DISPLAY_AMOUNT) in bets_summary
-    assert format_credit_amount(DISPLAY_AMOUNT * 2) in round_result
+    assert CreditAmount.format_credit_amount(DISPLAY_AMOUNT) in bet_message
+    assert CreditAmount.format_credit_amount(DISPLAY_AMOUNT) in bets_summary
+    assert CreditAmount.format_credit_amount(DISPLAY_AMOUNT * 2) in round_result
 
 
 def test_tournament_standings_and_final_results_format_large_amounts():
@@ -150,8 +150,8 @@ def test_tournament_standings_and_final_results_format_large_amounts():
     standings = tournament.get_standings()
     final_results = tournament.get_final_results()
 
-    assert format_credit_amount(DISPLAY_AMOUNT) in standings
-    assert format_credit_amount(DISPLAY_AMOUNT * 2) in final_results
+    assert CreditAmount.format_credit_amount(DISPLAY_AMOUNT) in standings
+    assert CreditAmount.format_credit_amount(DISPLAY_AMOUNT * 2) in final_results
 
 
 def test_poker_captions_and_keyboards_format_large_amounts():
@@ -168,12 +168,12 @@ def test_poker_captions_and_keyboards_format_large_amounts():
     action_buttons = tournament.build_table_keyboard().inline_keyboard
     button_text = [button.text for row in lobby_buttons + action_buttons for button in row]
 
-    assert format_credit_amount(DISPLAY_AMOUNT) in caption
-    assert any(format_credit_amount(DISPLAY_AMOUNT) in text for text in button_text)
+    assert CreditAmount.format_credit_amount(DISPLAY_AMOUNT) in caption
+    assert any(CreditAmount.format_credit_amount(DISPLAY_AMOUNT) in text for text in button_text)
 
 
 def test_poker_table_renderer_handles_amounts_beyond_python_string_guard():
-    amount = parse_credit_amount("9" * 5_000)
+    amount = CreditAmount.parse_credit_amount("9" * 5_000)
     credits = make_credits(amount * 2, user_ids=(USER_ID,))
     tournament = PokerTournament(1, 1, USER_ID, "one", credits, amount, 5)
     tournament.players[USER_ID].tournament_credits = amount

@@ -2,7 +2,7 @@ from abc import ABC, abstractmethod
 
 import pandas as pd
 
-from src.core.credit_amount import format_credit_amount
+from src.core.credit_amount import CreditAmount
 
 
 class BaseGuessQuiz(ABC):
@@ -71,7 +71,7 @@ class BaseGuessQuiz(ABC):
         reward, _ = self.get_reward(difficulty, filter_specified, 0)
         base_text = (
             f"Difficulty: {difficulty.replace('_', ' ').title()}\nTime to answer: {timeout_seconds}s\n"
-            f"Reward: {format_credit_amount(reward)} credits"
+            f"Reward: {CreditAmount.format_credit_amount(reward)} credits"
         )
         if title:
             base_text = f"{title}\n{base_text}"

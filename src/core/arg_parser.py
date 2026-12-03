@@ -8,7 +8,7 @@ import pandas as pd
 
 from src.config.constants import MAX_INT, TIMEZONE
 from src.config.enums import ArgType, DatetimeFormat, PeriodFilterMode
-from src.core.credit_amount import CreditAmountInput, parse_credit_amount
+from src.core.credit_amount import CreditAmount, CreditAmountInput
 from src.models.data.command_args import CommandArgs
 
 log = logging.getLogger(__name__)
@@ -157,7 +157,7 @@ class ArgParser:
                 value, command_args, error = ArgParser.parse_number(command_args, arg_str, positive_only=True)
             case ArgType.CREDIT_AMOUNT:
                 try:
-                    value = parse_credit_amount(arg_str, allow_all=command_args.allow_all_amount)
+                    value = CreditAmount.parse_credit_amount(arg_str, allow_all=command_args.allow_all_amount)
                     command_args.number = value
                 except ValueError as e:
                     error = str(e)

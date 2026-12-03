@@ -3,7 +3,7 @@ import random
 import pandas as pd
 import pytest
 
-from src.core.credit_amount import format_credit_amount
+from src.core.credit_amount import CreditAmount
 from src.models.quizzes import top_countries_quiz as tcq
 from src.models.quizzes.top_countries_quiz import (
     GameStatus,
@@ -338,7 +338,7 @@ def test_format_result_line(game, guessed, strikes, timed_out, total, expected_p
 def test_tip_label_shows_reward_after_next_tip(game):
     for entry in game.entries[:5]:
         game.submit_guess(entry.name)
-    assert game.build_tip_label() == f"💡 Tip 1/{game.max_tips} (reward → {format_credit_amount(tcq.calculate_reward(10, 5, 1, 0))})"
+    assert game.build_tip_label() == f"💡 Tip 1/{game.max_tips} (reward → {CreditAmount.format_credit_amount(tcq.calculate_reward(10, 5, 1, 0))})"
 
 
 def test_keyboard_has_tip_button_until_tips_run_out(game):

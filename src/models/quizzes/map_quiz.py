@@ -9,7 +9,7 @@ import pandas as pd
 
 from src.config.paths import MAP_QUIZ_IMAGES_DIR_PATH, TEMP_DIR
 from src.core import utils as core_utils
-from src.core.credit_amount import format_credit_amount
+from src.core.credit_amount import CreditAmount
 from src.models.quizzes.base_guess_quiz import BaseGuessQuiz
 
 _FEATURE_RESOLUTION = "50m"
@@ -357,9 +357,9 @@ class MapQuiz(BaseGuessQuiz):
     ) -> str:
         display_name = self.get_display_name(item)
         description = self.get_description(item, extended=extended)
-        credits_part = f"You receive *{format_credit_amount(reward)}* credits!"
+        credits_part = f"You receive *{CreditAmount.format_credit_amount(reward)}* credits!"
         if total_credits is not None:
-            credits_part += f" [*{format_credit_amount(total_credits)}* in total]"
+            credits_part += f" [*{CreditAmount.format_credit_amount(total_credits)}* in total]"
         return f"Correct! The person is *{display_name}*.\n{credits_part}\n\n{description}"
 
     def format_wrong_message(self, item: dict | pd.Series, extended: bool = False, **kwargs) -> str:

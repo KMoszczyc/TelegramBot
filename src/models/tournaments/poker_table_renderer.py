@@ -3,7 +3,7 @@ from io import BytesIO
 from PIL import Image, ImageDraw
 
 from src.core.font_utils import get_font
-from src.core.credit_amount import format_credit_amount
+from src.core.credit_amount import CreditAmount
 from src.models.games.poker_hand import Card
 from src.models.tournaments.poker_tournament import PokerPlayer, PokerTournament
 
@@ -195,10 +195,10 @@ def _draw_center_board(draw: ImageDraw.ImageDraw, tournament: PokerTournament) -
 
     round_num = max(1, tournament.round_number)
     sb, bb, ante = tournament.get_blinds_and_ante()
-    ante_part = f"  •  ANTE {format_credit_amount(ante)}" if ante > 0 else ""
+    ante_part = f"  •  ANTE {CreditAmount.format_credit_amount(ante)}" if ante > 0 else ""
     header_text = (
         f"HAND {round_num}/{tournament.max_rounds}  •  {tournament.street.value.upper()}  •  "
-        f"BLINDS {format_credit_amount(sb)}/{format_credit_amount(bb)}{ante_part}"
+        f"BLINDS {CreditAmount.format_credit_amount(sb)}/{CreditAmount.format_credit_amount(bb)}{ante_part}"
     )
 
     header_w = max(560, int(draw.textlength(header_text, font=header_font)) + 56)
@@ -224,7 +224,7 @@ def _draw_center_board(draw: ImageDraw.ImageDraw, tournament: PokerTournament) -
         else:
             _draw_face_down_card(draw, cx, cards_y, card_w, card_h, dimmed=True)
 
-    pot_text = f"POT: {format_credit_amount(tournament.pot)}"
+    pot_text = f"POT: {CreditAmount.format_credit_amount(tournament.pot)}"
     pot_w = max(340, int(draw.textlength(pot_text, font=pot_font)) + 64)
     draw.rounded_rectangle(
         (CENTER_X - pot_w // 2, 492, CENTER_X + pot_w // 2, 554),
@@ -344,7 +344,7 @@ def _draw_player_seat(
             draw,
             bx + 12,
             by + 54,
-            f"Chips: {format_credit_amount(player.tournament_credits)}",
+            f"Chips: {CreditAmount.format_credit_amount(player.tournament_credits)}",
             LEFT_COL_MAX_W,
             max_size=24,
             min_size=15,
@@ -360,7 +360,7 @@ def _draw_player_seat(
         status_text = player.best_hand_desc
         status_col = TEXT_WHITE
     elif is_turn:
-        status_text = f"Bet: {format_credit_amount(player.current_bet)}" if player.current_bet > 0 else "▶ ACTING NOW"
+        status_text = f"Bet: {CreditAmount.format_credit_amount(player.current_bet)}" if player.current_bet > 0 else "▶ ACTING NOW"
         status_col = TEXT_GOLD
     elif player.all_in:
         status_text = player.last_action_label or "ALL-IN"
