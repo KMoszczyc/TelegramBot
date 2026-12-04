@@ -678,15 +678,89 @@ async def test_cmd_play_default_video_note(mocker, chat_commands, update, contex
 # ---------------------------------------------------------------------------
 
 
-# @pytest.mark.asyncio
-# async def test_cmd_media_by_reactions_sends_media(mocker, chat_commands, update, context):
-#     mocker.patch("src.commands.chat_commands.stats_utils.dt_to_str", return_value="10.01.2025")
-#     mocker.patch("src.commands.chat_commands.core_utils.message_id_to_path", return_value="/path/to/media")
-#     mocker.patch("src.commands.chat_commands.core_utils.send_message", new_callable=AsyncMock)
-#
-#     await chat_commands.cmd_media_by_reactions(update, context, MessageType.VIDEO, EmojiType.ALL)
-#
-#     assert context.bot.send_message.await_count >= 1
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("image_rows", "expected_order_ids"),
+    [
+        pytest.param(
+            [
+                (
+                    10,
+                    pd.Timestamp("2025-01-10 10:00", tz=TIMEZONE),
+                    111,
+                    "user_a",
+                    "old 3",
+                    None,
+                    ["👍", "👍", "👍"],
+                    [111, 222, 333],
+                    "image",
+                ),
+                (
+                    11,
+                    pd.Timestamp("2025-01-12 10:00", tz=TIMEZONE),
+                    222,
+                    "user_b",
+                    "new 3",
+                    None,
+                    ["🔥", "🔥", "🔥"],
+                    [111, 222, 333],
+                    "image",
+                ),
+                (12, pd.Timestamp("2025-01-11 10:00", tz=TIMEZONE), 333, "user_c", "zero", None, [], [], "image"),
+            ],
+            ["11", "10"],
+            id="tie_prefers_newer_and_skips_zero",
+        ),
+        pytest.param(
+            [
+                (
+                    i,
+                    pd.Timestamp(f"2025-01-1{i} 10:00", tz=TIMEZONE),
+                    111,
+                    "user_a",
+                    f"img {i}",
+                    None,
+                    ["👍"] * (i % 3 + 1),
+                    [222] * (i % 3 + 1),
+                    "image",
+                )
+                for i in range(1, 7)
+            ],
+            ["5", "2", "4", "1", "6"],
+            id="top_five_sorted_by_reactions_then_newest",
+        ),
+    ],
+)
+async def test_cmd_media_by_reactions_ordering_and_zero_skip(mocker, chat_commands, update, context, image_rows, expected_order_ids):
+    df = pd.DataFrame(image_rows, columns=CHAT_COLS)
+    df["reactions_num"] = df["reaction_emojis"].apply(len)
+    ca = MagicMock(error="", user=None, named_args={})
+    mocker.patch.object(chat_commands, "preprocess_input", return_value=(df.copy(), pd.DataFrame(), ca))
+    mocker.patch("src.commands.chat_commands.stats_utils.dt_to_str", return_value="10.01.2025")
+    mocker.patch("src.commands.chat_commands.core_utils.generate_response_headline", return_value="Top Cinco image")
+    mocker.patch("src.commands.chat_commands.core_utils.message_id_to_path", side_effect=lambda mid, mt: f"/media/{mid}.jpg")
+    mock_send = mocker.patch("src.commands.chat_commands.core_utils.send_message", new_callable=AsyncMock)
+
+    await chat_commands.cmd_media_by_reactions(update, context, MessageType.IMAGE, EmojiType.ALL)
+
+    media_calls = [c for c in mock_send.await_args_list if c.args[2] == MessageType.IMAGE]
+    sent_paths = [c.args[4] for c in media_calls]
+    assert sent_paths == [f"/media/{mid}.jpg" for mid in expected_order_ids]
+
+
+def test_preprocess_input_tie_breaks_newest_first(mocker, chat_commands, users_df):
+    rows = [
+        (10, pd.Timestamp("2025-01-10 10:00", tz=TIMEZONE), 111, "user_a", "older", None, ["👍", "👍"], [222, 333], "image"),
+        (11, pd.Timestamp("2025-01-12 10:00", tz=TIMEZONE), 222, "user_b", "newer", None, ["🔥", "🔥"], [111, 333], "image"),
+    ]
+    chat_commands.chat_df = pd.DataFrame(rows, columns=CHAT_COLS)
+    chat_commands.users_df = users_df
+    ca = MagicMock(error="", user=None)
+    mocker.patch("src.commands.chat_commands.core_utils.parse_args", return_value=ca)
+    mocker.patch("src.commands.chat_commands.stats_utils.filter_by_time_df", side_effect=lambda df, _: df.copy())
+
+    filtered_chat_df, _, _ = chat_commands.preprocess_input(ca, EmojiType.ALL)
+    assert filtered_chat_df["message_id"].tolist() == [11, 10]
 
 
 # ---------------------------------------------------------------------------

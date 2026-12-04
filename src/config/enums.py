@@ -186,6 +186,7 @@ class Table(Enum):
 class DBSaveMode(Enum):
     APPEND = "append"
     REPLACE = "replace"
+    UPSERT = "upsert"
     FAIL = "fail"
 
 

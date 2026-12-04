@@ -155,7 +155,7 @@ class DB:
         Args:
             df: DataFrame to save to the database
             table: Target table enum value
-            mode: Save mode (APPEND, REPLACE, or FAIL)
+            mode: Save mode (APPEND, REPLACE, UPSERT, or FAIL)
         """
         if df is None or df.empty:
             log.info(f"No data found for table {table}, skipping.")
@@ -185,6 +185,8 @@ class DB:
             self.conn.commit()
         elif mode == DBSaveMode.APPEND:
             self.insert_ignore_duplicates(df_copy, table)
+        elif mode == DBSaveMode.UPSERT:
+            self.upsert_dataframe(df_copy, table)
         after_count = self.count_rows(table)
         log.info(f"Added {after_count - before_count} rows to {table.value} table in {mode.value} mode. Currently at: {after_count} rows.")
 
@@ -210,6 +212,58 @@ class DB:
 
         self.conn.executemany(sql, df.itertuples(index=False, name=None))
         self.conn.commit()
+
+    def upsert_dataframe(self, df: pd.DataFrame, table: Table) -> None:
+        """Upsert records into message-keyed tables, updating reactions and text while preserving existing image_text."""
+        if table not in (Table.CHAT_HISTORY, Table.CLEANED_CHAT_HISTORY):
+            raise ValueError(f"UPSERT is not supported for table {table.value}")
+
+        cols = ", ".join(df.columns)
+        placeholders = ", ".join("?" for _ in df.columns)
+        update_assignments = []
+        for col in df.columns:
+            if col == "message_id":
+                continue
+            if col == "image_text":
+                update_assignments.append(
+                    f"image_text = CASE WHEN excluded.image_text != '' AND excluded.image_text IS NOT NULL THEN excluded.image_text ELSE {table.value}.image_text END"
+                )
+            else:
+                update_assignments.append(f"{col} = excluded.{col}")
+
+        sql = f"""
+            INSERT INTO {table.value} ({cols})
+            VALUES ({placeholders})
+            ON CONFLICT(message_id) DO UPDATE SET {", ".join(update_assignments)}
+        """
+        self.conn.executemany(sql, df.itertuples(index=False, name=None))
+        self.conn.commit()
+
+    def replace_reactions_for_messages(self, reactions_df: pd.DataFrame, message_ids: list[int]) -> None:
+        """Atomically replace reaction rows for the given message_ids so additions, changes, and removals stay in sync."""
+        if not message_ids:
+            return
+
+        unique_ids = [int(mid) for mid in set(message_ids)]
+        self.conn.execute("BEGIN")
+        try:
+            chunk_size = 500
+            for i in range(0, len(unique_ids), chunk_size):
+                chunk = unique_ids[i : i + chunk_size]
+                placeholders = ", ".join("?" for _ in chunk)
+                self.conn.execute(f"DELETE FROM {Table.REACTIONS.value} WHERE message_id IN ({placeholders})", chunk)
+
+            if reactions_df is not None and not reactions_df.empty:
+                df_copy = self.serialize_datetimes(reactions_df.copy(deep=True), ["timestamp"])
+                cols = ", ".join(df_copy.columns)
+                placeholders = ", ".join("?" for _ in df_copy.columns)
+                sql = f"INSERT OR IGNORE INTO {Table.REACTIONS.value} ({cols}) VALUES ({placeholders})"
+                self.conn.executemany(sql, df_copy.itertuples(index=False, name=None))
+
+            self.conn.execute("COMMIT")
+        except Exception:
+            self.conn.execute("ROLLBACK")
+            raise
 
     def load_table(self, table: Table) -> pd.DataFrame:
         """Load all data from a table into a DataFrame with appropriate deserialization.

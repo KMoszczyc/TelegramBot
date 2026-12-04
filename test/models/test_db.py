@@ -1,6 +1,7 @@
+import pandas as pd
 import pytest
 
-from src.config.enums import Table
+from src.config.enums import DBSaveMode, Table
 from src.models.db.db import DB
 
 
@@ -57,3 +58,117 @@ class TestLoadRowsByMessageIds:
     def test_nonexistent_ids_returns_empty_df(self, db):
         df = db.load_rows_by_message_ids(Table.CLEANED_CHAT_HISTORY, [9999])
         assert df.empty
+
+
+class TestUpsertDataframe:
+    @pytest.mark.parametrize(
+        ("table", "extra_col", "extra_val"),
+        [
+            pytest.param(Table.CHAT_HISTORY, ["first_name", "last_name", "username"], ["Alice", None, "alice"], id="chat_history"),
+            pytest.param(Table.CLEANED_CHAT_HISTORY, ["final_username"], ["user_a"], id="cleaned_chat_history"),
+        ],
+    )
+    def test_upsert_updates_reactions_and_preserves_image_text(self, db, table, extra_col, extra_val):
+        cols = [
+            "message_id",
+            "timestamp",
+            "user_id",
+            *extra_col,
+            "text",
+            "image_text",
+            "reaction_emojis",
+            "reaction_user_ids",
+            "message_type",
+        ]
+        ts = pd.Timestamp("2025-01-10 10:00", tz="Europe/Warsaw")
+
+        initial = pd.DataFrame([[1, ts, 111, *extra_val, "orig", "OCR text", [], [], "image"]], columns=cols)
+        db.save_dataframe(initial, table, mode=DBSaveMode.UPSERT)
+
+        updated = pd.DataFrame([[1, ts, 111, *extra_val, "edited", "", ["👍", "🔥", "⭐"], [222, 333, 444], "image"]], columns=cols)
+        db.save_dataframe(updated, table, mode=DBSaveMode.UPSERT)
+
+        loaded = db.load_table(table)
+        assert len(loaded) == 1
+        row = loaded.iloc[0]
+        assert row["text"] == "edited"
+        assert row["image_text"] == "OCR text"
+        assert row["reaction_emojis"] == ["👍", "🔥", "⭐"]
+        assert row["reaction_user_ids"] == [222, 333, 444]
+
+    @pytest.mark.parametrize("new_image_text", ["new OCR", "another OCR"])
+    def test_upsert_overwrites_empty_image_text(self, db, new_image_text):
+        cols = [
+            "message_id",
+            "timestamp",
+            "user_id",
+            "first_name",
+            "last_name",
+            "username",
+            "text",
+            "image_text",
+            "reaction_emojis",
+            "reaction_user_ids",
+            "message_type",
+        ]
+        ts = pd.Timestamp("2025-01-10 10:00", tz="Europe/Warsaw")
+
+        initial = pd.DataFrame([[1, ts, 111, "Alice", None, "alice", "", "", [], [], "image"]], columns=cols)
+        db.save_dataframe(initial, Table.CHAT_HISTORY, mode=DBSaveMode.UPSERT)
+
+        updated = pd.DataFrame([[1, ts, 111, "Alice", None, "alice", "", new_image_text, ["👍"], [222], "image"]], columns=cols)
+        db.save_dataframe(updated, Table.CHAT_HISTORY, mode=DBSaveMode.UPSERT)
+
+        loaded = db.load_table(Table.CHAT_HISTORY)
+        assert loaded.iloc[0]["image_text"] == new_image_text
+        assert loaded.iloc[0]["reaction_emojis"] == ["👍"]
+
+    def test_upsert_unsupported_table_raises(self, db):
+        df = pd.DataFrame([{"user_id": 1, "first_name": "A", "last_name": None, "username": "a", "final_username": "a", "nicknames": []}])
+        with pytest.raises(ValueError, match="UPSERT is not supported"):
+            db.upsert_dataframe(df, Table.USERS)
+
+
+class TestReplaceReactionsForMessages:
+    @pytest.mark.parametrize(
+        ("new_rows", "refreshed_ids", "expected_emojis_by_mid"),
+        [
+            pytest.param(
+                [
+                    (1, pd.Timestamp("2025-01-10 10:00", tz="Europe/Warsaw"), "user_a", "user_b", "hi", "🔥"),
+                    (1, pd.Timestamp("2025-01-10 10:00", tz="Europe/Warsaw"), "user_a", "user_c", "hi", "😂"),
+                ],
+                [1],
+                {1: {"🔥", "😂"}, 2: {"👍"}},
+                id="update_and_add_reaction",
+            ),
+            pytest.param(
+                [],
+                [1],
+                {2: {"👍"}},
+                id="remove_all_reactions_for_message",
+            ),
+        ],
+    )
+    def test_replace_reactions_syncs_changes(self, db, new_rows, refreshed_ids, expected_emojis_by_mid):
+        cols = ["message_id", "timestamp", "reacted_to_username", "reacting_username", "text", "emoji"]
+        ts = pd.Timestamp("2025-01-10 10:00", tz="Europe/Warsaw")
+        initial = pd.DataFrame(
+            [
+                (1, ts, "user_a", "user_b", "hi", "👍"),
+                (2, ts, "user_b", "user_a", "yo", "👍"),
+            ],
+            columns=cols,
+        )
+        db.save_dataframe(initial, Table.REACTIONS, mode=DBSaveMode.APPEND)
+
+        replacement = pd.DataFrame(new_rows, columns=cols)
+        db.replace_reactions_for_messages(replacement, refreshed_ids)
+
+        loaded = db.load_table(Table.REACTIONS)
+        actual = {mid: set(grp["emoji"].tolist()) for mid, grp in loaded.groupby("message_id")}
+        assert actual == expected_emojis_by_mid
+
+    def test_replace_reactions_empty_ids_is_noop(self, db):
+        db.replace_reactions_for_messages(pd.DataFrame(), [])
+        assert db.load_table(Table.REACTIONS).empty

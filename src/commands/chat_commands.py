@@ -93,7 +93,7 @@ class ChatCommands:
         filtered_chat_df = stats_utils.filter_emojis_by_emoji_type(filtered_chat_df, emoji_type, "reaction_emojis")
 
         filtered_chat_df["reactions_num"] = filtered_chat_df["reaction_emojis"].apply(lambda x: len(x))
-        filtered_chat_df = filtered_chat_df.sort_values(["reactions_num", "timestamp"], ascending=[False, True])
+        filtered_chat_df = filtered_chat_df.sort_values(["reactions_num", "timestamp"], ascending=[False, False])
         filtered_chat_df["timestamp"] = filtered_chat_df["timestamp"].dt.tz_convert(TIMEZONE)
 
         if command_args.user is not None:
@@ -186,9 +186,11 @@ class ChatCommands:
             filter_text_lower = command_args.named_args["text"].lower()
             chat_df = chat_df[chat_df["image_text"].str.lower().str.contains(filter_text_lower)]
 
-        chat_df = chat_df.sort_values(["reactions_num", "timestamp"], ascending=[False, True])
+        chat_df = chat_df.sort_values(["reactions_num", "timestamp"], ascending=[False, False])
 
         for i, (_, row) in enumerate(chat_df.head(5).iterrows()):
+            if row["reactions_num"] == 0:
+                break
             text = f"\n{i + 1}. {row['final_username']}" if command_args.user is None else f"\n{i + 1}."
             text += f" [{stats_utils.dt_to_str(row['timestamp'])}]:"
             text += f" {row['text']} [{''.join(row['reaction_emojis'])}]"

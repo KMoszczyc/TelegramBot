@@ -1,0 +1,134 @@
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pandas as pd
+import pytest
+
+from src.config.enums import DBSaveMode, MessageType, Table
+from src.models.db.db import DB
+from src.stats.chat_etl import ChatETL
+
+
+def _make_reaction(emoticon=None, user_id=None, has_reaction=True):
+    reaction_obj = SimpleNamespace(emoticon=emoticon) if emoticon is not None else SimpleNamespace(document_id=999)
+    if not has_reaction:
+        reaction_obj = None
+    peer_obj = SimpleNamespace(user_id=user_id) if user_id is not None else SimpleNamespace(channel_id=777)
+    return SimpleNamespace(reaction=reaction_obj, peer_id=peer_obj)
+
+
+def _make_message(msg_id, sender_id=111, username="alice", text="", reactions=None):
+    return SimpleNamespace(
+        id=msg_id,
+        date=datetime(2025, 1, 10, 10, 0, tzinfo=UTC),
+        sender_id=sender_id,
+        sender=SimpleNamespace(first_name="Alice", last_name=None, username=username),
+        text=text,
+        reactions=reactions,
+    )
+
+
+@pytest.fixture()
+def etl_env(monkeypatch, tmp_path):
+    monkeypatch.setattr("src.models.db.db.DB_PATH", tmp_path / "test_etl.db")
+    db = DB()
+    users_df = pd.DataFrame(
+        [
+            {"first_name": "Alice", "last_name": None, "username": "alice", "final_username": "user_a", "nicknames": []},
+            {"first_name": "Bob", "last_name": None, "username": "bob", "final_username": "user_b", "nicknames": []},
+            {"first_name": "Charlie", "last_name": None, "username": "charlie", "final_username": "user_c", "nicknames": []},
+        ],
+        index=pd.Index([111, 222, 333], name="user_id"),
+    )
+    db.save_dataframe(users_df, Table.USERS, mode=DBSaveMode.REPLACE)
+    monkeypatch.setattr("src.stats.chat_etl.stats_utils.read_users", lambda: db.load_table(Table.USERS))
+
+    api_handler = MagicMock()
+    etl = ChatETL.__new__(ChatETL)
+    etl.db = db
+    etl.client_api_handler = api_handler
+    return etl, db, api_handler
+
+
+class TestParseReactions:
+    @pytest.mark.parametrize(
+        ("reactions", "expected_emojis", "expected_user_ids", "expected_malformed"),
+        [
+            pytest.param([_make_reaction("👍", 222)], ["👍"], [222], 0, id="standard_emoji"),
+            pytest.param([_make_reaction(None, 222)], ["⭐"], [222], 0, id="custom_or_paid_emoji"),
+            pytest.param([_make_reaction("🔥", None)], ["🔥"], [None], 0, id="non_user_peer"),
+            pytest.param(
+                [_make_reaction("👍", 222), _make_reaction(None, 333), _make_reaction(has_reaction=False)],
+                ["👍", "⭐"],
+                [222, 333],
+                1,
+                id="mixed_with_malformed",
+            ),
+        ],
+    )
+    def test_parse_reactions_handles_variants(self, etl_env, reactions, expected_emojis, expected_user_ids, expected_malformed):
+        etl, _, _ = etl_env
+        emojis, user_ids, malformed, success = etl.parse_reactions(SimpleNamespace(id=1), reactions, 0, True)
+        assert emojis == expected_emojis
+        assert user_ids == expected_user_ids
+        assert malformed == expected_malformed
+        assert success is True
+
+
+class TestChatETLReactionUpdates:
+    def test_delayed_reactions_update_existing_image(self, etl_env):
+        etl, db, api_handler = etl_env
+
+        msg_initial = _make_message(101, reactions=None)
+        api_handler.get_chat_history.return_value = ([msg_initial], [MessageType.IMAGE])
+        api_handler.get_reactions.return_value = {}
+
+        latest_1 = etl.download_chat_history(1)
+        cleaned_1 = etl.clean_chat_history(latest_1)
+        etl.generate_reactions_df(cleaned_1)
+
+        assert db.load_table(Table.CLEANED_CHAT_HISTORY).iloc[0]["reaction_emojis"] == []
+
+        reactions_3 = SimpleNamespace(
+            results=[SimpleNamespace(count=2), SimpleNamespace(count=1)],
+            recent_reactions=[
+                _make_reaction("👍", 222),
+                _make_reaction("😂", 333),
+                _make_reaction(None, 111),
+            ],
+        )
+        msg_later = _make_message(101, reactions=reactions_3)
+        api_handler.get_chat_history.return_value = ([msg_later], [MessageType.IMAGE])
+
+        latest_2 = etl.download_chat_history(7)
+        cleaned_2 = etl.clean_chat_history(latest_2)
+        etl.generate_reactions_df(cleaned_2)
+
+        cleaned_row = db.load_table(Table.CLEANED_CHAT_HISTORY).iloc[0]
+        assert cleaned_row["reaction_emojis"] == ["👍", "😂", "⭐"]
+        assert cleaned_row["reaction_user_ids"] == [222, 333, 111]
+
+        reactions_tbl = db.load_table(Table.REACTIONS)
+        assert len(reactions_tbl) == 3
+        assert set(reactions_tbl["emoji"].tolist()) == {"👍", "😂", "⭐"}
+
+    def test_over_three_reactions_fetched_when_recent_reactions_is_none(self, etl_env):
+        etl, db, api_handler = etl_env
+
+        reactions_4 = SimpleNamespace(results=[SimpleNamespace(count=4)], recent_reactions=None)
+        msg = _make_message(202, reactions=reactions_4)
+        api_handler.get_chat_history.return_value = ([msg], [MessageType.IMAGE])
+        api_handler.get_reactions.return_value = {
+            202: SimpleNamespace(
+                reactions=[
+                    _make_reaction("👍", 111),
+                    _make_reaction("🔥", 222),
+                    _make_reaction("😂", 333),
+                    _make_reaction(None, 222),
+                ]
+            )
+        }
+
+        latest = etl.download_chat_history(1)
+        assert latest.iloc[0]["reaction_emojis"] == ["👍", "🔥", "😂", "⭐"]

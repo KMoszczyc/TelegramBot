@@ -67,7 +67,7 @@ class ChatETL:
         ocr_count = 0
         message_ids_for_reaction_api_update = [message.id for message in latest_messages if self.count_reactions(message) > 3]
         message_reactions = (
-            self.client_api_handler.get_reactions(message_ids_for_reaction_api_update) if message_ids_for_reaction_api_update else []
+            self.client_api_handler.get_reactions(message_ids_for_reaction_api_update) if message_ids_for_reaction_api_update else {}
         )
         log.info(f"Additional {len(message_ids_for_reaction_api_update)} messages pulled with more detailed reactions.")
 
@@ -75,20 +75,17 @@ class ChatETL:
             reaction_emojis, reaction_user_ids = [], []
             if message is None or message.sender is None:
                 continue
-            success = True
 
-            if message.reactions is not None and message.reactions.recent_reactions is not None:
-                reaction_emojis, reaction_user_ids, malformed_count, success = self.parse_reactions(
-                    message, message.reactions.recent_reactions, malformed_count, success
-                )
+            if message.reactions is not None:
                 reactions_count = self.count_reactions(message)
-                if reactions_count > 3 and message_reactions:
-                    reaction_emojis, reaction_user_ids, malformed_count, success = self.parse_reactions(
-                        message, message_reactions[message.id].reactions, malformed_count, success
+                if reactions_count > 3 and message_reactions and message.id in message_reactions:
+                    reaction_emojis, reaction_user_ids, malformed_count, _ = self.parse_reactions(
+                        message, message_reactions[message.id].reactions, malformed_count, True
                     )
-
-            if not success:
-                continue
+                elif message.reactions.recent_reactions is not None:
+                    reaction_emojis, reaction_user_ids, malformed_count, _ = self.parse_reactions(
+                        message, message.reactions.recent_reactions, malformed_count, True
+                    )
 
             image_text = ""
             # if message_type == MessageType.IMAGE and (old_chat_df is None or old_chat_df[old_chat_df['message_id'] == message.id].empty):
@@ -123,7 +120,7 @@ class ChatETL:
         latest_chat_df = latest_chat_df.sort_values(by="timestamp").reset_index(drop=True)
         stats_utils.validate_schema(latest_chat_df, chat_history_schema)
 
-        self.db.save_dataframe(latest_chat_df, Table.CHAT_HISTORY, mode=DBSaveMode.APPEND)
+        self.db.save_dataframe(latest_chat_df, Table.CHAT_HISTORY, mode=DBSaveMode.UPSERT)
         return latest_chat_df
 
     def perform_bulk_ocr(self):
@@ -156,19 +153,22 @@ class ChatETL:
             f"OCR detected text in {len(ocr_text_detected_df)} images out of {ocr_count} images total, {missing_images} images were missing. It took {round(end_time - start_time, 2)} seconds."
         )
         # core_utils.save_df(chat_df, CHAT_HISTORY_PATH)
-        self.db.save_dataframe(chat_df, Table.CHAT_HISTORY, mode=DBSaveMode.APPEND)
+        self.db.save_dataframe(chat_df, Table.CHAT_HISTORY, mode=DBSaveMode.UPSERT)
 
     def parse_reactions(self, msg, message_reactions, malformed_count, success):
         reaction_emojis, reaction_user_ids = [], []
 
         for reaction in message_reactions:
-            try:
-                reaction_emojis.append(reaction.reaction.emoticon)
-                reaction_user_ids.append(reaction.peer_id.user_id)
-            except AttributeError:
-                success = False
+            reaction_obj = getattr(reaction, "reaction", None)
+            if reaction_obj is None:
                 malformed_count += 1
-                log.error(f"Issue with reading message reaction emojis/user_id: {msg}.")
+                log.warning(f"Issue with reading message reaction on message: {msg}.")
+                continue
+
+            emoticon = getattr(reaction_obj, "emoticon", None) or "⭐"
+            user_id = getattr(getattr(reaction, "peer_id", None), "user_id", None)
+            reaction_emojis.append(emoticon)
+            reaction_user_ids.append(user_id)
 
         return reaction_emojis, reaction_user_ids, malformed_count, success
 
@@ -203,7 +203,7 @@ class ChatETL:
         stats_utils.validate_schema(cleaned_chat_df, cleaned_chat_history_schema)
 
         log.info(f"Cleaned chat history df, from: {len(latest_chat_df)} to: {len(cleaned_chat_df)}")
-        self.db.save_dataframe(cleaned_chat_df, Table.CLEANED_CHAT_HISTORY, mode=DBSaveMode.APPEND)
+        self.db.save_dataframe(cleaned_chat_df, Table.CLEANED_CHAT_HISTORY, mode=DBSaveMode.UPSERT)
         self.db.record_updated_message_ids(cleaned_chat_df["message_id"])
         return cleaned_chat_df
 
@@ -237,6 +237,9 @@ class ChatETL:
 
     def generate_reactions_df(self, cleaned_chat_df):
         """Include all reactions and fill the missing user_ids with None"""
+        if cleaned_chat_df is None or cleaned_chat_df.empty:
+            log.info("No cleaned chat history, skipping reactions generation.")
+            return
         log.info("Generating reactions df...")
 
         users_df = self.db.load_table(Table.USERS)
@@ -251,8 +254,9 @@ class ChatETL:
         reactions_df = reactions_df.dropna(subset=["message_id", "timestamp", "reacted_to_username", "reacting_username", "emoji"])
 
         stats_utils.validate_schema(reactions_df, reactions_schema)
-        self.db.save_dataframe(reactions_df, Table.REACTIONS, mode=DBSaveMode.APPEND)
-        self.db.record_updated_message_ids(reactions_df["message_id"])
+        refreshed_message_ids = cleaned_chat_df["message_id"].tolist()
+        self.db.replace_reactions_for_messages(reactions_df, refreshed_message_ids)
+        self.db.record_updated_message_ids(refreshed_message_ids)
 
     def delete_bot_messages(self):
         """Be carefull here, you could delete someone's messages forever if you are not sure about the bot_id!"""
