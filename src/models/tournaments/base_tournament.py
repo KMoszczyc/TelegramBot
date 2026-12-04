@@ -166,30 +166,59 @@ class BaseTournament(ABC):
                     mirror_user_ids.add(p2.user_id)
         return no_bet_user_ids, mirror_user_ids
 
-    def apply_final_multipliers(self) -> dict[int, int]:
-        """Returns {user_id: real_credit_payout} after applying placement multipliers.
-        Tied players share the highest multiplier among their tied positions.
-        """
+    def get_daily_multiplier_hint(self, user_id: int) -> str:
+        """Return an optional lobby/join hint about the player's daily multiplier status."""
+        return ""
+
+    def _get_player_multiplier(self, player: TournamentPlayer, rank: int, total_players: int) -> float:
+        """Return the effective final multiplier for a specific player."""
+        return self._get_multiplier(rank, total_players)
+
+    def _get_player_status_note(self, player: TournamentPlayer, no_bet_user_ids: set[int], mirror_user_ids: set[int]) -> str:
+        """Return an inline note appended to a player's final standing line."""
+        if player.user_id in no_bet_user_ids:
+            return " ⚠️ NO BETS PENALTY"
+        if player.user_id in mirror_user_ids:
+            return " ⚠️ MIRROR BETS PENALTY"
+        return ""
+
+    def _get_extra_finish_notes(self, no_bet_user_ids: set[int], mirror_user_ids: set[int]) -> list[str]:
+        """Return footer notes shown at the bottom of the final standings."""
+        notes = []
+        if no_bet_user_ids:
+            notes.append("⚠️ *Note:* Players who placed no bets received last place multipliers.")
+        if mirror_user_ids:
+            notes.append("⚠️ *Note:* Players who mirrored identical bets in all rounds received last place multipliers.")
+        return notes
+
+    def _resolve_ranked_multipliers(self) -> tuple[list[tuple[TournamentPlayer, int, float]], set[int], set[int]]:
+        """Compute (player, 0-based place, multiplier) for each ranked player."""
         ranking = self.get_ranking()
         n = len(ranking)
-        payouts = {}
         no_bet_user_ids, mirror_user_ids = self._get_penalized_players()
         last_place_multiplier = self._get_multiplier(n - 1, n)
 
+        resolved: list[tuple[TournamentPlayer, int, float]] = []
         place = 0
         for i, player in enumerate(ranking):
             if i == 0 or ranking[i - 1].tournament_credits != player.tournament_credits:
                 place = i
-
             if player.user_id in no_bet_user_ids or player.user_id in mirror_user_ids:
                 multiplier = last_place_multiplier
             else:
-                multiplier = self._get_multiplier(place, n)
+                multiplier = self._get_player_multiplier(player, place, n)
+            resolved.append((player, place, multiplier))
 
-            payout = CreditAmount.floor_credit_amount(player.tournament_credits, multiplier)
-            payouts[player.user_id] = payout
+        return resolved, no_bet_user_ids, mirror_user_ids
 
-        return payouts
+    def apply_final_multipliers(self) -> dict[int, int]:
+        """Returns {user_id: real_credit_payout} after applying placement multipliers.
+        Tied players share the highest multiplier among their tied positions.
+        """
+        resolved, _, _ = self._resolve_ranked_multipliers()
+        return {
+            player.user_id: CreditAmount.floor_credit_amount(player.tournament_credits, multiplier) for player, _, multiplier in resolved
+        }
 
     @staticmethod
     def _get_multiplier(rank: int, total_players: int) -> float:
@@ -212,48 +241,27 @@ class BaseTournament(ABC):
 
     def finish(self) -> str:
         self.state = TournamentState.FINISHED
-        payouts = self.apply_final_multipliers()
+        resolved, no_bet_user_ids, mirror_user_ids = self._resolve_ranked_multipliers()
+        payouts = {
+            player.user_id: CreditAmount.floor_credit_amount(player.tournament_credits, multiplier) for player, _, multiplier in resolved
+        }
         self.distribute_payouts(payouts)
 
-        ranking = self.get_ranking()
-        n = len(ranking)
-        no_bet_user_ids, mirror_user_ids = self._get_penalized_players()
-        last_place_multiplier = self._get_multiplier(n - 1, n)
-
         lines = [f"{self.format_header()}\n", "*🏆 Final Results:*\n"]
-
-        place = 0
-        for i, player in enumerate(ranking):
-            if i == 0 or ranking[i - 1].tournament_credits != player.tournament_credits:
-                place = i
-
-            if player.user_id in no_bet_user_ids or player.user_id in mirror_user_ids:
-                multiplier = last_place_multiplier
-            else:
-                multiplier = self._get_multiplier(place, n)
-
+        for player, place, multiplier in resolved:
             payout = payouts[player.user_id]
             accuracy = f"{player.correct_bets}/{player.total_bets}" if player.total_bets > 0 else "0/0"
             medal = self._get_medal(place + 1)
-
-            penalty_note = ""
-            if player.user_id in no_bet_user_ids:
-                penalty_note = " ⚠️ NO BETS PENALTY"
-            elif player.user_id in mirror_user_ids:
-                penalty_note = " ⚠️ MIRROR BETS PENALTY"
+            status_note = self._get_player_status_note(player, no_bet_user_ids, mirror_user_ids)
 
             lines.append(
                 f"{medal} *{place + 1}.* {player.username} — *{CreditAmount.format_credit_amount(player.tournament_credits)}* credits "
-                f"(x{multiplier} → *{CreditAmount.format_credit_amount(payout)}*) | Accuracy: {accuracy}{penalty_note}"
+                f"(x{multiplier} → *{CreditAmount.format_credit_amount(payout)}*) | Accuracy: {accuracy}{status_note}"
             )
 
-        penalties_msg = []
-        if no_bet_user_ids:
-            penalties_msg.append("⚠️ *Note:* Players who placed no bets received last place multipliers.")
-        if mirror_user_ids:
-            penalties_msg.append("⚠️ *Note:* Players who mirrored identical bets in all rounds received last place multipliers.")
-        if penalties_msg:
-            lines.append("\n" + "\n".join(penalties_msg))
+        extra_notes = self._get_extra_finish_notes(no_bet_user_ids, mirror_user_ids)
+        if extra_notes:
+            lines.append("\n" + "\n".join(extra_notes))
 
         lines.append(f"\n{self.get_tournament_stats()}")
 

@@ -5,6 +5,7 @@ import pytest
 
 from src.config.constants import MAX_POKER_PLAYERS, POKER_BOT_NAMES
 from src.config.enums import PokerAction, PokerStreet, TournamentState, TournamentType
+from src.models.core.bot_state import BotState
 from src.models.games.poker_hand import Card
 from src.models.tournaments.poker_tournament import PokerTournament
 
@@ -531,3 +532,80 @@ def test_poker_standings_chips_terminology(poker_2p):
     standings = poker_2p.get_standings()
     assert "chips" in standings
     assert "credits" not in standings
+
+
+@pytest.mark.parametrize(
+    "host_chips,user2_chips,user3_chips,pre_used_ids,expected_payouts,expected_consumed_ids",
+    [
+        # First game: 1st gets 1.5x, 2nd gets 1.2x, 3rd gets 1.0x; only 1st & 2nd consume daily quota
+        (200, 100, 0, set(), {HOST_ID: 300, USER_2: 120, USER_3: 0}, {HOST_ID, USER_2}),
+        # 1st already used quota -> 1.0x; 2nd still unused -> 1.2x and consumes quota
+        (200, 100, 0, {HOST_ID}, {HOST_ID: 200, USER_2: 120, USER_3: 0}, {USER_2}),
+        # 2nd and 3rd both busted (0 chips) -> 0 payout and 2nd does not waste daily quota
+        (300, 0, 0, set(), {HOST_ID: 450, USER_2: 0, USER_3: 0}, {HOST_ID}),
+    ],
+)
+def test_daily_poker_multiplier_quota_per_player(
+    credits_mock,
+    host_chips,
+    user2_chips,
+    user3_chips,
+    pre_used_ids,
+    expected_payouts,
+    expected_consumed_ids,
+):
+    bot_state = BotState(job_queue=MagicMock(), assets=MagicMock())
+    for uid in pre_used_ids:
+        bot_state.consume_poker_multiplier(uid)
+
+    t = PokerTournament(1, 10, HOST_ID, "Alice", credits_mock, BUY_IN, 5, rng=random.Random(1), bot_state=bot_state)
+    t.add_player(USER_2, "Bob")
+    t.add_player(USER_3, "Charlie")
+    t.players[HOST_ID].tournament_credits = host_chips
+    t.players[USER_2].tournament_credits = user2_chips
+    t.players[USER_3].tournament_credits = user3_chips
+
+    before = {uid: credits_mock.credits[uid] for uid in (HOST_ID, USER_2, USER_3)}
+    final_msg = t.finish()
+
+    for uid, payout in expected_payouts.items():
+        assert credits_mock.credits[uid] == before[uid] + payout
+
+    for uid in (HOST_ID, USER_2, USER_3):
+        should_be_used = uid in pre_used_ids or uid in expected_consumed_ids
+        assert bot_state.can_use_poker_multiplier(uid) is (not should_be_used)
+
+    if HOST_ID in pre_used_ids:
+        assert "DAILY LIMIT USED" in final_msg
+        assert "already used their daily poker multiplier" in final_msg
+    else:
+        assert "DAILY LIMIT USED" not in final_msg
+
+
+def test_solo_vs_bot_does_not_consume_daily_multiplier(credits_mock):
+    bot_state = BotState(job_queue=MagicMock(), assets=MagicMock())
+    t = PokerTournament(1, 10, HOST_ID, "Alice", credits_mock, BUY_IN, 5, rng=random.Random(2), bot_state=bot_state)
+    t.add_bot_player()
+    t.players[HOST_ID].tournament_credits = 200
+    t.players[-1].tournament_credits = 0
+
+    t.finish()
+    assert credits_mock.credits[HOST_ID] == 10_000 - BUY_IN + 200
+    assert bot_state.can_use_poker_multiplier(HOST_ID) is True
+
+
+def test_poker_join_and_lobby_daily_multiplier_hint(credits_mock):
+    bot_state = BotState(job_queue=MagicMock(), assets=MagicMock())
+    bot_state.consume_poker_multiplier(HOST_ID)
+    bot_state.consume_poker_multiplier(USER_2)
+
+    t = PokerTournament(1, 10, HOST_ID, "Alice", credits_mock, BUY_IN, 5, bot_state=bot_state)
+    assert "already used today's poker multiplier" in t.get_daily_multiplier_hint(HOST_ID)
+    assert t.get_daily_multiplier_hint(USER_3) == ""
+
+    join_msg_used, ok1 = t.add_player(USER_2, "Bob")
+    join_msg_fresh, ok2 = t.add_player(USER_3, "Charlie")
+    assert ok1 is True
+    assert ok2 is True
+    assert "already used today's poker multiplier" in join_msg_used
+    assert "already used today's poker multiplier" not in join_msg_fresh

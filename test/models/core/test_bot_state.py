@@ -87,3 +87,23 @@ async def test_reset_command_limits_clears_top_countries_cache(bot_state):
     bot_state.top_countries_quiz_cache[7] = {}
     await bot_state.reset_command_limits(MagicMock())
     assert bot_state.top_countries_quiz_cache == {}
+
+
+@pytest.mark.parametrize("user_id", [1, 42])
+def test_poker_multiplier_daily_limit_and_reset(bot_state, user_id):
+    assert bot_state.can_use_poker_multiplier(user_id) is True
+    assert user_id not in bot_state.poker_multiplier_daily_count_map
+
+    assert bot_state.consume_poker_multiplier(user_id) is True
+    assert bot_state.can_use_poker_multiplier(user_id) is False
+    assert bot_state.consume_poker_multiplier(user_id) is False
+
+
+@pytest.mark.asyncio
+async def test_reset_command_limits_clears_poker_multiplier(bot_state):
+    assert bot_state.consume_poker_multiplier(101) is True
+    assert bot_state.can_use_poker_multiplier(101) is False
+
+    await bot_state.reset_command_limits(MagicMock())
+    assert bot_state.can_use_poker_multiplier(101) is True
+    assert bot_state.poker_multiplier_daily_count_map == {}

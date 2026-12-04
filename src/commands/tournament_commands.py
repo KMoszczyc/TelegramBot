@@ -25,8 +25,8 @@ from src.config.constants import (
 )
 from src.config.enums import ArgType, MessageType, PokerAction, Table, TournamentState, TournamentType
 from src.core.command_logger import CommandLogger
-from src.core.job_persistance import JobPersistance
 from src.core.credit_amount import CreditAmount
+from src.core.job_persistance import JobPersistance
 from src.models.core.bot_state import BotState
 from src.models.core.credits import Credits
 from src.models.data.command_args import CommandArgs
@@ -213,6 +213,7 @@ class TournamentCommands:
                 max_rounds,
                 auto_runout=False,
                 auto_bot_turns=False,
+                bot_state=self.bot_state,
             )
             reply_markup = tournament.build_lobby_keyboard()
         else:
@@ -222,9 +223,11 @@ class TournamentCommands:
         self.active_tournaments[chat_id] = tournament
 
         header = tournament.format_header()
+        daily_hint = tournament.get_daily_multiplier_hint(user_id)
+        hint_block = f"\n\n{daily_hint}" if daily_hint else ""
         message = stats_utils.escape_special_characters(
             f"{header}\n\nBuy-in: *{CreditAmount.format_credit_amount(buy_in)}* credits | Rounds: *{max_rounds}*\n"
-            f"*{username}* started the tournament!\n\n"
+            f"*{username}* started the tournament!{hint_block}\n\n"
             f"Click *Join Table* (or type *join*) within {join_timeout}s to enter, *Add Bot* for AI opponents, or *Start Game* (or type *start*) to begin!"
         )
         await core_utils.send_message(update, context, MessageType.MARKDOWN_TEXT, message, reply_markup=reply_markup)
@@ -881,7 +884,6 @@ class TournamentCommands:
                             return
             tournament.chat_messages_since_table += 1
             return
-
 
         response = tournament.handle_game_message(user_id, raw_text)
         if response:

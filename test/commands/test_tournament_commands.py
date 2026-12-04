@@ -7,6 +7,7 @@ import pytest
 from src.commands.tournament_commands import TournamentCommands
 from src.config.constants import POKER_CHAT_MESSAGES_BEFORE_REPOST
 from src.config.enums import TournamentState, TournamentType
+from src.models.core.bot_state import BotState
 from src.models.tournaments.poker_tournament import PokerTournament
 
 
@@ -351,3 +352,46 @@ async def test_poker_lock_cleanup_on_cancel(mocker, tournament_commands, update,
     context.args = ["cancel"]
     await tournament_commands.cmd_poker(update, context)
     assert 999 not in tournament_commands._poker_locks
+
+
+@pytest.mark.asyncio
+async def test_cmd_poker_lobby_and_join_show_daily_multiplier_hint(mocker, tournament_commands, update, context):
+    real_bot_state = BotState(job_queue=MagicMock(), assets=MagicMock())
+    real_bot_state.consume_poker_multiplier(111)
+    real_bot_state.consume_poker_multiplier(222)
+    tournament_commands.bot_state = real_bot_state
+
+    send_mock = mocker.patch("src.commands.tournament_commands.core_utils.send_message", new_callable=AsyncMock)
+    context.args = ["100"]
+    await tournament_commands.cmd_poker(update, context)
+
+    lobby_text = send_mock.call_args[0][3]
+    assert "already used today" in lobby_text
+
+    # Player 222 joins via text "join"
+    update.effective_user.id = 222
+    update.effective_user.first_name = "Bob"
+    update.message.text = "join"
+    await tournament_commands.handle_tournament_message(update, context)
+
+    join_text = context.bot.send_message.call_args.kwargs["text"]
+    assert "already used today" in join_text
+
+
+@pytest.mark.asyncio
+async def test_finish_poker_tournament_consumes_winner_daily_multiplier(mocker, tournament_commands, update, context):
+    real_bot_state = BotState(job_queue=MagicMock(), assets=MagicMock())
+    tournament_commands.bot_state = real_bot_state
+
+    mocker.patch("src.commands.tournament_commands.core_utils.send_message", new_callable=AsyncMock)
+    context.args = ["100"]
+    await tournament_commands.cmd_poker(update, context)
+
+    t = tournament_commands.active_tournaments[999]
+    t.add_player(222, "Bob")
+    t.players[111].tournament_credits = 200
+    t.players[222].tournament_credits = 0
+
+    await tournament_commands._finish_tournament(context, 999, 42)
+    assert real_bot_state.can_use_poker_multiplier(111) is False
+    assert real_bot_state.can_use_poker_multiplier(222) is True

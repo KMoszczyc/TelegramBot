@@ -1,6 +1,7 @@
 import random
 from collections import Counter
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
@@ -20,6 +21,9 @@ from src.config.enums import PokerAction, PokerHandRank, PokerStreet, Tournament
 from src.core.credit_amount import CreditAmount
 from src.models.games.poker_hand import Card, EvaluatedHand, create_shuffled_deck, evaluate_best_hand
 from src.models.tournaments.base_tournament import BaseTournament, TournamentPlayer
+
+if TYPE_CHECKING:
+    from src.models.core.bot_state import BotState
 
 
 @dataclass
@@ -75,10 +79,12 @@ class PokerTournament(BaseTournament):
         rng: random.Random | None = None,
         auto_runout: bool = True,
         auto_bot_turns: bool = True,
+        bot_state: "BotState | None" = None,
     ):
         self._rng = rng
         self.auto_runout = auto_runout
         self.auto_bot_turns = auto_bot_turns
+        self.bot_state = bot_state
         self.is_all_in_runout: bool = False
         self.players: dict[int, PokerPlayer] = {}
         self.seat_order: list[int] = []
@@ -98,10 +104,28 @@ class PokerTournament(BaseTournament):
         self.won_by_fold_user_id: int | None = None
         self.table_message_id: int | None = None
         self.chat_messages_since_table: int = 0
+        self._daily_limit_blocked_user_ids: set[int] = set()
+        self._eligible_bonus_user_ids: set[int] = set()
+        self._multiplier_consumed: bool = False
         super().__init__(chat_id, thread_id, host_user_id, host_username, credits_obj, buy_in, max_rounds)
 
     def _create_player(self, user_id: int, username: str, is_host: bool) -> PokerPlayer:
         return PokerPlayer(user_id=user_id, username=username, is_host=is_host, tournament_credits=self.buy_in)
+
+    def get_daily_multiplier_hint(self, user_id: int, username: str | None = None) -> str:
+        """Return a hint if the player has already used today's poker bonus multiplier."""
+        if self.bot_state is None or self.bot_state.can_use_poker_multiplier(user_id):
+            return ""
+        display_name = username or (self.players[user_id].username if user_id in self.players else "You")
+        return f"⏳ *{display_name}* already used today's poker multiplier (max 1.0x payout today)."
+
+    def add_player(self, user_id: int, username: str) -> tuple[str, bool]:
+        msg, ok = super().add_player(user_id, username)
+        if ok:
+            hint = self.get_daily_multiplier_hint(user_id, username=username)
+            if hint:
+                msg = f"{msg}\n{hint}"
+        return msg, ok
 
     def add_bot_player(self) -> tuple[str, bool]:
         """Add a casino-funded AI bot opponent to the poker table."""
@@ -292,9 +316,7 @@ class PokerTournament(BaseTournament):
 
         min_raise_to = self.current_street_bet + max(1, self.min_raise_increment)
         pot_after_call = self.pot + to_call
-        half_pot_raise_to = self.current_street_bet + max(
-            self.min_raise_increment, CreditAmount.round_credit_amount(pot_after_call, 0.5)
-        )
+        half_pot_raise_to = self.current_street_bet + max(self.min_raise_increment, CreditAmount.round_credit_amount(pot_after_call, 0.5))
         pot_raise_to = self.current_street_bet + max(self.min_raise_increment, pot_after_call)
 
         presets: dict[str, int] = {}
@@ -375,7 +397,9 @@ class PokerTournament(BaseTournament):
                     self.min_raise_increment = raise_diff
                 self.current_street_bet = player.current_bet
                 self._invalidate_other_players_on_raise(user_id)
-                self.street_action_log.append(f"🔥 *{player.username}* goes All-In to *{CreditAmount.format_credit_amount(player.current_bet)}*!")
+                self.street_action_log.append(
+                    f"🔥 *{player.username}* goes All-In to *{CreditAmount.format_credit_amount(player.current_bet)}*!"
+                )
             else:
                 self.street_action_log.append(f"🔥 *{player.username}* calls All-In (*{CreditAmount.format_credit_amount(added)}*)!")
 
@@ -864,9 +888,7 @@ class PokerTournament(BaseTournament):
                 )
             else:
                 loss = p.total_hand_bet
-                p.last_action_label = (
-                    f"{p.best_hand_desc} (-{CreditAmount.format_credit_amount(loss)})" if loss > 0 else p.best_hand_desc
-                )
+                p.last_action_label = f"{p.best_hand_desc} (-{CreditAmount.format_credit_amount(loss)})" if loss > 0 else p.best_hand_desc
                 summary_lines.append(
                     f"• {p.username} ({cards_str}) — {p.best_hand_desc} (-{CreditAmount.format_credit_amount(loss)} chips)"
                 )
@@ -1080,6 +1102,38 @@ class PokerTournament(BaseTournament):
             return 1.2
         return 1.0
 
+    def _get_player_multiplier(self, player: TournamentPlayer, rank: int, total_players: int) -> float:
+        base_mult = self._get_multiplier(rank, total_players)
+        if player.tournament_credits <= 0:
+            return 1.0
+        if base_mult <= 1.0 or player.is_bot or self.bot_state is None:
+            return base_mult
+        if not self.bot_state.can_use_poker_multiplier(player.user_id):
+            self._daily_limit_blocked_user_ids.add(player.user_id)
+            return 1.0
+        self._eligible_bonus_user_ids.add(player.user_id)
+        return base_mult
+
+    def _get_player_status_note(self, player: TournamentPlayer, no_bet_user_ids: set[int], mirror_user_ids: set[int]) -> str:
+        if player.user_id in self._daily_limit_blocked_user_ids:
+            return " ⏳ DAILY LIMIT USED"
+        return ""
+
+    def _get_extra_finish_notes(self, no_bet_user_ids: set[int], mirror_user_ids: set[int]) -> list[str]:
+        if not self._daily_limit_blocked_user_ids:
+            return []
+        return ["⏳ *Note:* Players who already used their daily poker multiplier (1.5x/1.2x) received 1.0x today."]
+
+    def finish(self) -> str:
+        self._daily_limit_blocked_user_ids.clear()
+        self._eligible_bonus_user_ids.clear()
+        result = super().finish()
+        if not self._multiplier_consumed and self.bot_state is not None:
+            for user_id in self._eligible_bonus_user_ids:
+                self.bot_state.consume_poker_multiplier(user_id)
+            self._multiplier_consumed = True
+        return result
+
     def _get_penalized_players(self) -> tuple[set[int], set[int]]:
         return set(), set()
 
@@ -1093,7 +1147,9 @@ class PokerTournament(BaseTournament):
             lines.append(f"• Most hands won: *{most_wins.username}* ({most_wins.hands_won} hands)")
         biggest_pot_player = max(self.players.values(), key=lambda p: p.biggest_pot_won, default=None)
         if biggest_pot_player and biggest_pot_player.biggest_pot_won > 0:
-            lines.append(f"• Biggest pot won: *{biggest_pot_player.username}* (*{CreditAmount.format_credit_amount(biggest_pot_player.biggest_pot_won)}* credits)")
+            lines.append(
+                f"• Biggest pot won: *{biggest_pot_player.username}* (*{CreditAmount.format_credit_amount(biggest_pot_player.biggest_pot_won)}* credits)"
+            )
         lines.append(f"• Total hands played: *{self.round_number}*")
         return "\n".join(lines)
 

@@ -4,7 +4,14 @@ import random
 from collections import defaultdict, deque
 from zoneinfo import ZoneInfo
 
-from src.config.constants import MAX_CWEL_USAGE_DAILY, MAX_GET_CREDITS_DAILY, MAX_REMINDERS_DAILY_USAGE, MAX_STEAL_CREDITS_DAILY, TIMEZONE
+from src.config.constants import (
+    MAX_CWEL_USAGE_DAILY,
+    MAX_GET_CREDITS_DAILY,
+    MAX_POKER_MULTIPLIER_DAILY,
+    MAX_REMINDERS_DAILY_USAGE,
+    MAX_STEAL_CREDITS_DAILY,
+    TIMEZONE,
+)
 from src.config.enums import HolyTextType
 
 log = logging.getLogger(__name__)
@@ -19,6 +26,7 @@ class BotState:
         self.cwel_usage_daily_count_map = defaultdict(int)
         self.get_credits_daily_count_map = defaultdict(int)
         self.steal_credits_daily_count_map = defaultdict(int)
+        self.poker_multiplier_daily_count_map = defaultdict(int)
         self.quiz_cache = {}
         self.map_quiz_cache = {}
         self.flag_quiz_cache = {}
@@ -81,6 +89,17 @@ class BotState:
         else:
             return False
 
+    def can_use_poker_multiplier(self, user_id: int) -> bool:
+        """Return whether the user can still receive a daily >1.0x poker multiplier."""
+        return self.poker_multiplier_daily_count_map.get(user_id, 0) < MAX_POKER_MULTIPLIER_DAILY
+
+    def consume_poker_multiplier(self, user_id: int) -> bool:
+        """Record one daily poker multiplier usage for the user if still eligible."""
+        if not self.can_use_poker_multiplier(user_id):
+            return False
+        self.poker_multiplier_daily_count_map[user_id] += 1
+        return True
+
     def run_schedules(self, job_queue):
         time = datetime.time(0, 0, tzinfo=ZoneInfo(TIMEZONE))
         job_queue.run_daily(
@@ -94,6 +113,7 @@ class BotState:
         self.cwel_usage_daily_count_map = defaultdict(int)
         self.get_credits_daily_count_map = defaultdict(int)
         self.steal_credits_daily_count_map = defaultdict(int)
+        self.poker_multiplier_daily_count_map = defaultdict(int)
         self.quiz_cache = {}
         self.map_quiz_cache = {}
         self.flag_quiz_cache = {}
@@ -104,7 +124,7 @@ class BotState:
         self.wordle_cache = {}
         self.quiz_replay_cache = defaultdict(dict)
 
-        log.info("Remindme, cwel, get_credits and steal_credits usage limits have been reset.")
+        log.info("Remindme, cwel, get_credits, steal_credits and poker_multiplier usage limits have been reset.")
 
     def set_holy_text_last_verse_id(self, last_verse_id, holy_text_type: HolyTextType):
         if holy_text_type == HolyTextType.BIBLE:
