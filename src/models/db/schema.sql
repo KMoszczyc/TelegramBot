@@ -163,4 +163,3 @@ CREATE TABLE IF NOT EXISTS credits (
 CREATE TABLE IF NOT EXISTS updated_message_ids (
     message_id INTEGER PRIMARY KEY
 );
-

@@ -3,6 +3,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from src.config.enums import RouletteBetType, TournamentState, TournamentType
+from src.core.credit_amount import CreditAmount
 from src.models.tournaments.base_tournament import BaseTournament
 from src.models.tournaments.roulette_tournament import RouletteTournament
 
@@ -261,6 +262,35 @@ def test_handle_bet_non_numeric_amount(tournament_with_players):
     response = tournament_with_players.handle_game_message(USER_1, "bet red abc")
 
     assert "number" in response.lower()
+
+
+def test_handle_bet_all_uses_remaining_tournament_credits(tournament_with_players):
+    tournament_with_players.start_betting_round()
+    tournament_with_players.players[USER_1].tournament_credits = 800
+
+    response = tournament_with_players.handle_game_message(USER_1, "bet green all")
+
+    assert "✅" in response
+    assert tournament_with_players.bets[USER_1] == (RouletteBetType.GREEN, 800)
+
+
+def test_handle_bet_scientific_amount_is_exact(tournament_with_players):
+    tournament_with_players.start_betting_round()
+    tournament_with_players.players[USER_1].tournament_credits = 200_000
+
+    response = tournament_with_players.handle_game_message(USER_1, "bet red 1.5e5")
+
+    assert "✅" in response
+    assert tournament_with_players.bets[USER_1] == (RouletteBetType.RED, 150_000)
+
+
+def test_handle_bet_fractional_scientific_amount_is_rejected(tournament_with_players):
+    tournament_with_players.start_betting_round()
+
+    response = tournament_with_players.handle_game_message(USER_1, "bet red 1e-1")
+
+    assert "whole" in response.lower()
+    assert USER_1 not in tournament_with_players.bets
 
 
 def test_handle_non_bet_message_ignored(tournament_with_players):
@@ -808,7 +838,7 @@ def test_format_round_results_shows_didnt_bet_no_standings(mocker, tournament_wi
     result = tournament_with_players.resolve_round()
     assert "Standings:" not in result
     assert "*Didn't bet:* 😴" in result
-    assert f"• Player2: *{BUY_IN}* credits" in result
+    assert f"• Player2: *{CreditAmount.format_credit_amount(BUY_IN)}* credits" in result
 
 
 def test_no_bets_penalty(tournament_with_players):

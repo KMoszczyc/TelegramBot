@@ -249,8 +249,8 @@ def test_city_quiz_format_messages(mock_city_dict):
 
     correct_msg = quiz.format_correct_message(mock_city_dict, 1000, 5000)
     assert "Correct!" in correct_msg
-    assert "1000" in correct_msg
-    assert "5000" in correct_msg
+    assert "1.000" in correct_msg
+    assert "5.000" in correct_msg
 
     wrong_msg = quiz.format_wrong_message(mock_city_dict)
     assert "Wrong!" in wrong_msg

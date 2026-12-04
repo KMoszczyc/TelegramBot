@@ -12,6 +12,8 @@ from typing import Any
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
+from src.core.credit_amount import CreditAmount
+
 UNKNOWN_SLOT = "???"
 STRIKE_ICON = "❌"
 EMPTY_STRIKE_ICON = "✖️"
@@ -247,15 +249,16 @@ class BaseTopListGame(ABC):
 
     def format_result_line(self, total_credits: int | None = None) -> str:
         """Summary message shown when the quiz finishes."""
-        credits_str = f" [Total: *{total_credits:,}* credits]" if total_credits is not None else ""
+        credits_str = f" [Total: *{CreditAmount.format_credit_amount(total_credits)}* credits]" if total_credits is not None else ""
+        reward = CreditAmount.format_credit_amount(self.reward)
         match self.status:
             case GameStatus.WON:
-                return f"🎉 *Congratulations!* You guessed all {self.list_size} items! Received *{self.reward:,}* credits!{credits_str}"
+                return f"🎉 *Congratulations!* You guessed all {self.list_size} items! Received *{reward}* credits!{credits_str}"
             case GameStatus.LOST:
-                reward_str = f" Received *{self.reward:,}* credits!{credits_str}" if self.reward > 0 else ""
+                reward_str = f" Received *{reward}* credits!{credits_str}" if self.reward > 0 else ""
                 return f"💀 *Game Over!* {self.max_strikes} strikes reached.{reward_str}"
             case GameStatus.TIMEOUT:
-                reward_str = f" Received *{self.reward:,}* credits!{credits_str}" if self.reward > 0 else ""
+                reward_str = f" Received *{reward}* credits!{credits_str}" if self.reward > 0 else ""
                 return f"⏰ *Time's up!*{reward_str}"
             case _:
                 return ""

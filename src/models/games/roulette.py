@@ -4,6 +4,7 @@ import pandas as pd
 
 from src.config.constants import ROULETTE_COLORS, ROULETTE_NUMBERS
 from src.config.enums import CreditActionType, ErrorMessage, RouletteBetType
+from src.core.credit_amount import CreditAmount
 
 pd.options.mode.chained_assignment = None
 pd.set_option("display.max_columns", None)
@@ -67,13 +68,22 @@ class Roulette:
     ) -> tuple[int, str, bool]:
         if special_rule:
             credit_change = bet_size * payout_multiplier
-            message = f"The ball fell on *{n}*, which is *{result.value}*. Congrats! You won *{bet_size * payout_multiplier} credits* 🔥"
+            message = (
+                f"The ball fell on *{n}*, which is *{result.value}*. Congrats! You won "
+                f"*{CreditAmount.format_credit_amount(credit_change)} credits* 🔥"
+            )
         elif winning_rule:
             credit_change = bet_size
-            message = f"The ball fell on *{n}*, which is *{result.value}*. Congrats! You won *{bet_size} credits* 🔥"
+            message = (
+                f"The ball fell on *{n}*, which is *{result.value}*. Congrats! You won "
+                f"*{CreditAmount.format_credit_amount(bet_size)} credits* 🔥"
+            )
         else:
             credit_change = -bet_size
-            message = f"The ball fell on *{n}*, which is *{result.value}*. You lose your *{bet_size} credits* 🖕"
+            message = (
+                f"The ball fell on *{n}*, which is *{result.value}*. You lose your "
+                f"*{CreditAmount.format_credit_amount(bet_size)} credits* 🖕"
+            )
 
         self.credits.credits[user_id] += credit_change
         self.credits.update_credit_history(user_id, credit_change, CreditActionType.BET, bet_type, winning_rule)

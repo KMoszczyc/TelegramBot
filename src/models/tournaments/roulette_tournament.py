@@ -3,6 +3,7 @@ from collections import defaultdict
 
 from src.config.constants import ROULETTE_COLORS, ROULETTE_NUMBERS
 from src.config.enums import RouletteBetType, TournamentState, TournamentType
+from src.core.credit_amount import CreditAmount
 from src.models.tournaments.base_tournament import BaseTournament, RoundResult
 
 VALID_BET_TYPES = {bt.value for bt in RouletteBetType if bt != RouletteBetType.NONE and bt != RouletteBetType.SINGLE_NUMBER}
@@ -50,19 +51,21 @@ class RouletteTournament(BaseTournament):
             return f"Invalid bet type. Valid types: {valid}"
 
         try:
-            bet_size = int(parts[2])
-        except ValueError:
+            amount = CreditAmount.parse_credit_amount(parts[2], allow_all=True)
+            bet_size = CreditAmount.resolve_credit_amount(amount, all_amount=player.tournament_credits)
+        except ValueError as error:
+            if parts[2].startswith("-") or parts[2] == "0":
+                return "Bet amount must be positive."
+            if "whole number" in str(error):
+                return "Bet amount must be a whole number."
             return "Bet amount must be a number."
 
-        if bet_size <= 0:
-            return "Bet amount must be positive."
-
         if bet_size > player.tournament_credits:
-            return f"Not enough tournament credits. You have *{player.tournament_credits}*."
+            return f"Not enough tournament credits. You have *{CreditAmount.format_credit_amount(player.tournament_credits)}*."
 
         bet_type = RouletteBetType(bet_type_str)
         self.bets[user_id] = (bet_type, bet_size)
-        return f"*{player.username}* bet *{bet_size}* on *{bet_type_str}* ✅"
+        return f"*{player.username}* bet *{CreditAmount.format_credit_amount(bet_size)}* on *{bet_type_str}* ✅"
 
     def all_bets_placed(self) -> bool:
         return all(not (player.tournament_credits > 0 and player.user_id not in self.bets) for player in self.players.values())
@@ -77,7 +80,7 @@ class RouletteTournament(BaseTournament):
         lines = ["*Bets:*"]
         for user_id, (bet_type, bet_size) in self.bets.items():
             username = self.players[user_id].username
-            lines.append(f"• {username}: *{bet_size}* on *{bet_type.value}*")
+            lines.append(f"• {username}: *{CreditAmount.format_credit_amount(bet_size)}* on *{bet_type.value}*")
 
         skipped = [p.username for p in self.players.values() if p.tournament_credits > 0 and p.user_id not in self.bets]
         if skipped:
@@ -165,19 +168,25 @@ class RouletteTournament(BaseTournament):
         if winners:
             lines.append("*Winners:* 🔥")
             for r in winners:
-                lines.append(f"• {r.username}: +*{r.credit_change}* → *{r.tournament_credits_after}* credits")
+                lines.append(
+                    f"• {r.username}: +*{CreditAmount.format_credit_amount(r.credit_change)}* → "
+                    f"*{CreditAmount.format_credit_amount(r.tournament_credits_after)}* credits"
+                )
 
         if losers:
             lines.append("*Losers:* 💀")
             for r in losers:
-                lines.append(f"• {r.username}: *{r.credit_change}* → *{r.tournament_credits_after}* credits")
+                lines.append(
+                    f"• {r.username}: *{CreditAmount.format_credit_amount(r.credit_change)}* → "
+                    f"*{CreditAmount.format_credit_amount(r.tournament_credits_after)}* credits"
+                )
 
         bet_user_ids = {r.user_id for r in results}
         didnt_bet = [player for player in self.players.values() if player.user_id not in bet_user_ids and player.tournament_credits > 0]
         if didnt_bet:
             lines.append("*Didn't bet:* 😴")
             for p in didnt_bet:
-                lines.append(f"• {p.username}: *{p.tournament_credits}* credits")
+                lines.append(f"• {p.username}: *{CreditAmount.format_credit_amount(p.tournament_credits)}* credits")
 
         if zeroed:
             zeroed_names = [self.players[uid].username for uid in zeroed]

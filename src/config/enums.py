@@ -47,6 +47,7 @@ class ArgType(Enum):
     STRING = "string"
     OPTIONAL_STRING = "optional_string"
     POSITIVE_INT = "positive_int"
+    CREDIT_AMOUNT = "credit_amount"
     NONE = "none"
 
 
@@ -194,7 +195,7 @@ class DBSaveMode(Enum):
 STEAL_EVENTS = [
     RandomFailureEvent("A swarm of angry bees stole your credits mid-escape — half gone!", lambda amount: -amount // 2),
     RandomFailureEvent("The target turned into a dragon and breathed fire — you fled empty-handed!", lambda amount: -amount),
-    RandomFailureEvent("Your shadow betrayed you and ate the credits — 75% vanished!", lambda amount: int(-amount * 0.75)),
+    RandomFailureEvent("Your shadow betrayed you and ate the credits — 75% vanished!", lambda amount: -(amount * 3 // 4)),
     RandomFailureEvent("Gravity reversed, credits floated away — quarter lost!", lambda amount: -amount // 4),
     RandomFailureEvent("Time looped, you stole from yourself — total paradox loss!", lambda amount: -amount),
     RandomSuccessEvent("You accidentally robbed a bank vault — bonus jackpot!", lambda amount: amount // 2),

@@ -4,6 +4,7 @@ import os
 import pandas as pd
 
 from src.config.paths import FLAGS_DIR_PATH
+from src.core.credit_amount import CreditAmount
 from src.models.quizzes.base_guess_quiz import BaseGuessQuiz
 from src.models.quizzes.quiz_matcher import get_country_acronyms, is_stop_word
 
@@ -106,9 +107,9 @@ class FlagQuiz(BaseGuessQuiz):
     def format_correct_message(self, item: dict | pd.Series, reward: int, total_credits: int | None = None, **kwargs) -> str:
         name = self.get_display_name(item)
         desc = self.get_description(item)
-        credits_part = f"You receive *{reward}* credits!"
+        credits_part = f"You receive *{CreditAmount.format_credit_amount(reward)}* credits!"
         if total_credits is not None:
-            credits_part += f" [*{total_credits}* in total]"
+            credits_part += f" [*{CreditAmount.format_credit_amount(total_credits)}* in total]"
         return f"Correct! The country is *{name}*.\n{credits_part}\n\n{desc}"
 
     def format_wrong_message(self, item: dict | pd.Series, **kwargs) -> str:

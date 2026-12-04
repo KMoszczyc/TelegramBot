@@ -22,3 +22,5 @@ ffmpeg-python
 unidecode
 cartopy
 pydantic-settings
+alembic
+filelock

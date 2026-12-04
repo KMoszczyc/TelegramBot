@@ -147,7 +147,7 @@ def test_capital_quiz_prompt_and_outcome_formatting(mock_country_dict):
     prompt = quiz.build_quiz_prompt_text(mock_country_dict, "easy", 60, filter_specified=True)
     assert "Difficulty: Easy" in prompt
     assert "Time to answer: 60s" in prompt
-    assert "Reward: 1250 credits" in prompt
+    assert "Reward: 1.250 credits" in prompt
     assert "Continent: Europa" in prompt
     assert "Country: *Polska Rzeczpospolita*" in prompt
 
@@ -160,7 +160,7 @@ def test_capital_quiz_prompt_and_outcome_formatting(mock_country_dict):
     correct_msg = quiz.format_correct_message(mock_country_dict, reward=1250, total_credits=3000)
     assert (
         correct_msg
-        == "Correct! The capital of *Polska Rzeczpospolita* is *Warszawa*.\nYou receive *1250* credits! [*3000* in total]\n\nCapital: Warszawa | Continent: Europa | Population: 38,000,000"
+        == "Correct! The capital of *Polska Rzeczpospolita* is *Warszawa*.\nYou receive *1.250* credits! [*3.000* in total]\n\nCapital: Warszawa | Continent: Europa | Population: 38,000,000"
     )
 
     wrong_msg = quiz.format_wrong_message(mock_country_dict)

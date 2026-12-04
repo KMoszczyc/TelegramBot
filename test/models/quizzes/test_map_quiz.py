@@ -226,7 +226,7 @@ def test_map_quiz_prompt_and_outcome_formatting():
     correct_msg = quiz.format_correct_message(person, reward=500, total_credits=1500)
     assert (
         correct_msg
-        == "Correct! The person is *Mikołaj Kopernik*.\nYou receive *500* credits! [*1500* in total]\n\nMikołaj Kopernik – astronom."
+        == "Correct! The person is *Mikołaj Kopernik*.\nYou receive *500* credits! [*1.500* in total]\n\nMikołaj Kopernik – astronom."
     )
 
     wrong_msg = quiz.format_wrong_message(person)

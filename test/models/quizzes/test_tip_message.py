@@ -32,16 +32,16 @@ def test_parse_tip_callback_data(data, expected):
 
 
 def test_format_tip_line():
-    assert tip_message.format_tip_line(2, 4, 1250, 50, "First letter: W") == "💡 Tip 2/4 - [1250 credits, -50%]: First letter: W"
+    assert tip_message.format_tip_line(2, 4, 1250, 50, "First letter: W") == "💡 Tip 2/4 - [1.250 credits, -50%]: First letter: W"
 
 
 @pytest.mark.parametrize(
     "quiz_class, difficulty, continent_specified, tips_given, total_tips, expected",
     [
-        (CapitalQuiz, "easy", False, 0, 4, "💡 Tip 1/4 (reward → 1250)"),
+        (CapitalQuiz, "easy", False, 0, 4, "💡 Tip 1/4 (reward → 1.250)"),
         (CapitalQuiz, "easy", False, 1, 4, "💡 Tip 2/4 (reward → 937)"),
         (CapitalQuiz, "easy", True, 0, 3, "💡 Tip 1/3 (reward → 625)"),
-        (FlagQuiz, "medium", False, 0, 3, "💡 Tip 1/3 (reward → 1500)"),
+        (FlagQuiz, "medium", False, 0, 3, "💡 Tip 1/3 (reward → 1.500)"),
         (MapQuiz, "easy", False, 0, 3, "💡 Tip 1/3 (reward → 500)"),
         (MapQuiz, "easy", True, 0, 3, "💡 Tip 1/3 (reward → 250)"),
         (CapitalQuiz, "easy", False, 4, 4, None),
@@ -92,7 +92,7 @@ def test_reveal_next_tip_walks_through_all_tips(country):
 
     lines = [tip_message.reveal_next_tip(cached, quiz, CapitalQuiz, country) for _ in range(5)]
 
-    assert lines[0] == "💡 Tip 1/4 - [1250 credits, -50%]: Continent: Europa"
+    assert lines[0] == "💡 Tip 1/4 - [1.250 credits, -50%]: Continent: Europa"
     assert lines[1] == "💡 Tip 2/4 - [937 credits, -63%]: First letter: W"
     assert lines[2].endswith("Second letter: a")
     assert lines[3].endswith("Next two letters: rs")
