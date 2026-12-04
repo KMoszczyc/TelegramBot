@@ -219,6 +219,7 @@ class TestChatMessageRow:
             "username",
             "text",
             "image_text",
+            "ocr_status",
             "reaction_emojis",
             "reaction_user_ids",
             "message_type",

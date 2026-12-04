@@ -9,7 +9,7 @@ ENV DENO_INSTALL="/root/.deno"
 ENV PATH="${DENO_INSTALL}/bin:${PATH}"
 
 RUN apt-get update && apt-get install -y \
-    cron dos2unix locales tesseract-ocr ffmpeg \
+    cron dos2unix locales tesseract-ocr tesseract-ocr-pol ffmpeg \
     libsm6 libxext6 zip unzip fontconfig curl unzip \
  && rm -rf /var/lib/apt/lists/*
 

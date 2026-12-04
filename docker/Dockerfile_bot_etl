@@ -6,7 +6,7 @@ ENV PYHTONUNBUFFERED=1
 ENV TZ="Europe/Warsaw"
 ENV PYTHONPATH=/app
 
-RUN apt-get update && apt-get install -y cron dos2unix locales tesseract-ocr ffmpeg libsm6 libxext6
+RUN apt-get update && apt-get install -y cron dos2unix locales tesseract-ocr tesseract-ocr-pol ffmpeg libsm6 libxext6
 
 RUN sed -i '/pl_PL.UTF-8/s/^# //g' /etc/locale.gen && locale-gen
 ENV LANG pl_PL.UTF-8

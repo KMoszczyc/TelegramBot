@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS chat_history (
     username TEXT,
     text TEXT,
     image_text TEXT,
+    ocr_status TEXT,
     reaction_emojis TEXT,        -- JSON array
     reaction_user_ids TEXT,      -- JSON array
     message_type TEXT NOT NULL
@@ -35,6 +36,9 @@ CREATE INDEX IF NOT EXISTS idx_chat_history_user_id
 CREATE INDEX IF NOT EXISTS idx_chat_history_timestamp
     ON chat_history([timestamp]);
 
+CREATE INDEX IF NOT EXISTS idx_chat_history_ocr_status
+    ON chat_history(message_type, ocr_status);
+
 -- ---------------------------------------------------------
 -- 2. Cleaned Chat History
 -- ---------------------------------------------------------
@@ -45,6 +49,7 @@ CREATE TABLE IF NOT EXISTS cleaned_chat_history (
     final_username TEXT NOT NULL,
     text TEXT,
     image_text TEXT,
+    ocr_status TEXT,
     reaction_emojis TEXT,        -- JSON array
     reaction_user_ids TEXT,      -- JSON array
     message_type TEXT NOT NULL

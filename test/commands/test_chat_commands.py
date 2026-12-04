@@ -763,6 +763,27 @@ def test_preprocess_input_tie_breaks_newest_first(mocker, chat_commands, users_d
     assert filtered_chat_df["message_id"].tolist() == [11, 10]
 
 
+@pytest.mark.asyncio
+async def test_cmd_media_by_reactions_text_filter_handles_none_and_regex_chars(mocker, chat_commands, update, context):
+    rows = [
+        (1, pd.Timestamp("2025-01-10 10:00", tz=TIMEZONE), 111, "user_a", "", None, ["👍"], [222], "image"),
+        (2, pd.Timestamp("2025-01-10 11:00", tz=TIMEZONE), 222, "user_b", "", "cost ($5+)", ["👍", "🔥"], [111, 333], "image"),
+    ]
+    df = pd.DataFrame(rows, columns=CHAT_COLS)
+    df["reactions_num"] = df["reaction_emojis"].apply(len)
+    ca = MagicMock(error="", user=None, named_args={"text": "($5+)"})
+    mocker.patch.object(chat_commands, "preprocess_input", return_value=(df.copy(), pd.DataFrame(), ca))
+    mocker.patch("src.commands.chat_commands.stats_utils.dt_to_str", return_value="10.01.2025")
+    mocker.patch("src.commands.chat_commands.core_utils.generate_response_headline", return_value="Top Cinco image")
+    mocker.patch("src.commands.chat_commands.core_utils.message_id_to_path", side_effect=lambda mid, mt: f"/media/{mid}.jpg")
+    mock_send = mocker.patch("src.commands.chat_commands.core_utils.send_message", new_callable=AsyncMock)
+
+    await chat_commands.cmd_media_by_reactions(update, context, MessageType.IMAGE, EmojiType.ALL)
+
+    media_calls = [c for c in mock_send.await_args_list if c.args[2] == MessageType.IMAGE]
+    assert [c.args[4] for c in media_calls] == ["/media/2.jpg"]
+
+
 # ---------------------------------------------------------------------------
 # Pure methods
 # ---------------------------------------------------------------------------

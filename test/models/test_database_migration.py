@@ -9,7 +9,6 @@ import pytest
 from src.config.enums import DBSaveMode, Table
 from src.models.db.db import DB
 
-
 MAX_SQLITE_INTEGER = 9_223_372_036_854_775_807
 
 
@@ -75,13 +74,11 @@ def test_startup_migrates_legacy_database_and_preserves_data(tmp_path):
         assert backup.execute("SELECT credits FROM credits").fetchall() == [(MAX_SQLITE_INTEGER,)]
         assert column_type(backup, "credit_history", "credit_change") == "INTEGER"
     with sqlite3.connect(db_path) as migrated:
-        assert alembic_version(migrated) == "0001"
+        assert alembic_version(migrated) == "0002"
         assert column_type(migrated, "credits", "credits") == "INTEGER"
         assert column_type(migrated, "credit_history", "credit_change") == "INTEGER"
         assert migrated.execute("SELECT user_id, credits FROM credits").fetchall() == [(11, MAX_SQLITE_INTEGER)]
-        assert migrated.execute("SELECT id, credit_change FROM credit_history").fetchall() == [
-            (1, -MAX_SQLITE_INTEGER)
-        ]
+        assert migrated.execute("SELECT id, credit_change FROM credit_history").fetchall() == [(1, -MAX_SQLITE_INTEGER)]
         assert {row[0] for row in migrated.execute("SELECT name FROM sqlite_master WHERE type='index'")} >= {
             "idx_credit_history_user_id",
             "idx_credit_history_timestamp",
@@ -102,7 +99,7 @@ def test_concurrent_startup_migrations_create_only_one_backup(tmp_path):
     assert sum(result is not None for result in results) == 1
     assert len(list(tmp_path.glob("legacy.db.pre-migration-*.bak"))) == 1
     with sqlite3.connect(db_path) as connection:
-        assert alembic_version(connection) == "0001"
+        assert alembic_version(connection) == "0002"
 
 
 def test_failed_startup_migration_keeps_backup_and_legacy_data(tmp_path):
@@ -138,7 +135,7 @@ def test_database_startup_automatically_migrates_legacy_schema(tmp_path, monkeyp
 
     assert column_type(db.conn, "credits", "credits") == "INTEGER"
     assert column_type(db.conn, "credit_history", "credit_change") == "INTEGER"
-    assert alembic_version(db.conn) == "0001"
+    assert alembic_version(db.conn) == "0002"
     assert db.load_table(Table.CREDITS).iloc[0]["credits"] == MAX_SQLITE_INTEGER
 
 
@@ -150,7 +147,7 @@ def test_fresh_database_startup_upgrades_and_creates_integer_tables(tmp_path, mo
 
     assert column_type(db.conn, "credits", "credits") == "INTEGER"
     assert column_type(db.conn, "credit_history", "credit_change") == "INTEGER"
-    assert alembic_version(db.conn) == "0001"
+    assert alembic_version(db.conn) == "0002"
     assert not list(tmp_path.glob("fresh.db.pre-migration-*.bak"))
 
 
@@ -181,3 +178,56 @@ def test_database_round_trips_credit_amounts(tmp_path, monkeypatch):
     loaded_change = db.load_table(Table.CREDIT_HISTORY).iloc[0]["credit_change"]
 
     assert loaded_change == -1_234_567_890
+
+
+def test_migration_0001_to_0002_adds_and_backfills_ocr_status(tmp_path, monkeypatch):
+    db_path = tmp_path / "v0001.db"
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        """
+        CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL PRIMARY KEY);
+        INSERT INTO alembic_version VALUES ('0001');
+        CREATE TABLE chat_history (
+            message_id INTEGER PRIMARY KEY,
+            [timestamp] TEXT NOT NULL,
+            user_id INTEGER NOT NULL,
+            first_name TEXT,
+            last_name TEXT,
+            username TEXT,
+            text TEXT,
+            image_text TEXT,
+            reaction_emojis TEXT,
+            reaction_user_ids TEXT,
+            message_type TEXT NOT NULL
+        );
+        CREATE TABLE cleaned_chat_history (
+            message_id INTEGER PRIMARY KEY,
+            [timestamp] TEXT NOT NULL,
+            user_id INTEGER NOT NULL,
+            final_username TEXT NOT NULL,
+            text TEXT,
+            image_text TEXT,
+            reaction_emojis TEXT,
+            reaction_user_ids TEXT,
+            message_type TEXT NOT NULL
+        );
+        INSERT INTO chat_history VALUES (1, '2025-01-01T00:00:00+00:00', 10, 'A', NULL, 'a', '', 'detected', '[]', '[]', 'image');
+        INSERT INTO chat_history VALUES (2, '2025-01-01T00:01:00+00:00', 10, 'A', NULL, 'a', '', '', '[]', '[]', 'image');
+        INSERT INTO chat_history VALUES (3, '2025-01-01T00:02:00+00:00', 10, 'A', NULL, 'a', 'hello', '', '[]', '[]', 'text');
+        INSERT INTO cleaned_chat_history VALUES (1, '2025-01-01T00:00:00+00:00', 10, 'a', '', 'detected', '[]', '[]', 'image');
+        INSERT INTO cleaned_chat_history VALUES (2, '2025-01-01T00:01:00+00:00', 10, 'a', '', '', '[]', '[]', 'image');
+        INSERT INTO cleaned_chat_history VALUES (3, '2025-01-01T00:02:00+00:00', 10, 'a', 'hello', '', '[]', '[]', 'text');
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr("src.models.db.db.DB_PATH", db_path)
+    db = DB()
+
+    assert alembic_version(db.conn) == "0002"
+    rows = dict(db.conn.execute("SELECT message_id, ocr_status FROM chat_history").fetchall())
+    cleaned_rows = dict(db.conn.execute("SELECT message_id, ocr_status FROM cleaned_chat_history").fetchall())
+    expected = {1: "done", 2: "pending", 3: None}
+    assert rows == expected
+    assert cleaned_rows == expected

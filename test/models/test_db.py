@@ -1,7 +1,7 @@
 import pandas as pd
 import pytest
 
-from src.config.enums import DBSaveMode, Table
+from src.config.enums import DBSaveMode, OCRStatus, Table
 from src.models.db.db import DB
 
 
@@ -172,3 +172,107 @@ class TestReplaceReactionsForMessages:
     def test_replace_reactions_empty_ids_is_noop(self, db):
         db.replace_reactions_for_messages(pd.DataFrame(), [])
         assert db.load_table(Table.REACTIONS).empty
+
+
+class TestOCRDBHelpers:
+    def _seed_images(self, db):
+        ts = pd.Timestamp("2025-01-10 10:00", tz="Europe/Warsaw")
+        chat_cols = [
+            "message_id",
+            "timestamp",
+            "user_id",
+            "first_name",
+            "last_name",
+            "username",
+            "text",
+            "image_text",
+            "ocr_status",
+            "reaction_emojis",
+            "reaction_user_ids",
+            "message_type",
+        ]
+        cleaned_cols = [
+            "message_id",
+            "timestamp",
+            "user_id",
+            "final_username",
+            "text",
+            "image_text",
+            "ocr_status",
+            "reaction_emojis",
+            "reaction_user_ids",
+            "message_type",
+        ]
+        chat_df = pd.DataFrame(
+            [
+                [1, ts, 111, "A", None, "a", "", "", OCRStatus.PENDING.value, [], [], "image"],
+                [2, ts, 111, "A", None, "a", "", "done text", OCRStatus.DONE.value, [], [], "image"],
+                [3, ts, 111, "A", None, "a", "", "", OCRStatus.MISSING.value, [], [], "image"],
+                [4, ts, 111, "A", None, "a", "", "", OCRStatus.ERROR.value, [], [], "image"],
+                [5, ts, 111, "A", None, "a", "hello", "", None, [], [], "text"],
+            ],
+            columns=chat_cols,
+        )
+        cleaned_df = pd.DataFrame(
+            [
+                [1, ts, 111, "user_a", "", "", OCRStatus.PENDING.value, [], [], "image"],
+                [2, ts, 111, "user_a", "", "done text", OCRStatus.DONE.value, [], [], "image"],
+            ],
+            columns=cleaned_cols,
+        )
+        db.save_dataframe(chat_df, Table.CHAT_HISTORY, mode=DBSaveMode.UPSERT)
+        db.save_dataframe(cleaned_df, Table.CLEANED_CHAT_HISTORY, mode=DBSaveMode.UPSERT)
+
+    def test_upsert_preserves_done_ocr_status(self, db):
+        self._seed_images(db)
+        ts = pd.Timestamp("2025-01-10 10:00", tz="Europe/Warsaw")
+        cols = [
+            "message_id",
+            "timestamp",
+            "user_id",
+            "first_name",
+            "last_name",
+            "username",
+            "text",
+            "image_text",
+            "ocr_status",
+            "reaction_emojis",
+            "reaction_user_ids",
+            "message_type",
+        ]
+        re_pull = pd.DataFrame([[2, ts, 111, "A", None, "a", "new caption", "", OCRStatus.PENDING.value, [], [], "image"]], columns=cols)
+        db.save_dataframe(re_pull, Table.CHAT_HISTORY, mode=DBSaveMode.UPSERT)
+
+        row = db.load_rows_by_message_ids(Table.CHAT_HISTORY, [2]).iloc[0]
+        assert row["image_text"] == "done text"
+        assert row["ocr_status"] == OCRStatus.DONE.value
+
+    def test_get_ocr_statuses_for_ids(self, db):
+        self._seed_images(db)
+        assert db.get_ocr_statuses_for_ids([]) == {}
+        statuses = db.get_ocr_statuses_for_ids([1, 2, 999])
+        assert statuses == {1: OCRStatus.PENDING.value, 2: OCRStatus.DONE.value}
+
+    @pytest.mark.parametrize(
+        ("retry_statuses", "limit", "expected"),
+        [
+            pytest.param((), None, [1], id="pending_only"),
+            pytest.param((OCRStatus.ERROR.value,), None, [4, 1], id="include_errors"),
+            pytest.param((OCRStatus.MISSING.value, OCRStatus.ERROR.value), 2, [4, 3], id="limit_applied"),
+        ],
+    )
+    def test_get_image_ids_for_ocr(self, db, retry_statuses, limit, expected):
+        self._seed_images(db)
+        assert db.get_image_ids_for_ocr(retry_statuses=retry_statuses, limit=limit) == expected
+
+    def test_update_ocr_results_updates_both_tables_and_tracks_ids(self, db):
+        self._seed_images(db)
+        db.update_ocr_results([("found meme", OCRStatus.DONE.value, 1)])
+
+        chat_row = db.load_rows_by_message_ids(Table.CHAT_HISTORY, [1]).iloc[0]
+        cleaned_row = db.load_rows_by_message_ids(Table.CLEANED_CHAT_HISTORY, [1]).iloc[0]
+        assert chat_row["image_text"] == "found meme"
+        assert chat_row["ocr_status"] == OCRStatus.DONE.value
+        assert cleaned_row["image_text"] == "found meme"
+        assert cleaned_row["ocr_status"] == OCRStatus.DONE.value
+        assert db.pop_updated_message_ids() == [1]

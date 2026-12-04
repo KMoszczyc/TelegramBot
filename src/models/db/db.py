@@ -6,7 +6,7 @@ import pandas as pd
 
 import src.core.utils as core_utils
 from src.config.constants import TIMEZONE
-from src.config.enums import DBSaveMode, Table
+from src.config.enums import DBSaveMode, OCRStatus, Table
 from src.config.paths import (
     CHAT_HISTORY_PATH,
     CLEANED_CHAT_HISTORY_PATH,
@@ -51,7 +51,9 @@ class DB:
 
     def init_db(self) -> sqlite3.Connection:
         """Initialize and return a SQLite database connection."""
-        return sqlite3.connect(DB_PATH, timeout=30, isolation_level=None, check_same_thread=False)
+        conn = sqlite3.connect(DB_PATH, timeout=30, isolation_level=None, check_same_thread=False)
+        conn.execute("PRAGMA busy_timeout = 30000")
+        return conn
 
     def create_tables(self) -> None:
         """Create database tables from the SQL schema file.
@@ -216,7 +218,7 @@ class DB:
         self.conn.commit()
 
     def upsert_dataframe(self, df: pd.DataFrame, table: Table) -> None:
-        """Upsert records into message-keyed tables, updating reactions and text while preserving existing image_text."""
+        """Upsert records into message-keyed tables, updating reactions and text while preserving OCR state."""
         if table not in (Table.CHAT_HISTORY, Table.CLEANED_CHAT_HISTORY):
             raise ValueError(f"UPSERT is not supported for table {table.value}")
 
@@ -229,6 +231,13 @@ class DB:
             if col == "image_text":
                 update_assignments.append(
                     f"image_text = CASE WHEN excluded.image_text != '' AND excluded.image_text IS NOT NULL THEN excluded.image_text ELSE {table.value}.image_text END"
+                )
+            elif col == "ocr_status":
+                update_assignments.append(
+                    f"ocr_status = CASE "
+                    f"WHEN {table.value}.ocr_status = '{OCRStatus.DONE.value}' THEN '{OCRStatus.DONE.value}' "
+                    f"WHEN excluded.ocr_status IS NOT NULL AND excluded.ocr_status != '{OCRStatus.PENDING.value}' THEN excluded.ocr_status "
+                    f"ELSE COALESCE({table.value}.ocr_status, excluded.ocr_status) END"
                 )
             else:
                 update_assignments.append(f"{col} = excluded.{col}")
@@ -318,3 +327,59 @@ class DB:
         df = self.deserialize_datetimes(df, ["timestamp"])
         df = self.deserialize_bools(df, ["success"])
         return df
+
+    def get_ocr_statuses_for_ids(self, message_ids: list[int]) -> dict[int, str | None]:
+        """Return stored ocr_status values keyed by message_id for the requested messages."""
+        if not message_ids:
+            return {}
+
+        statuses: dict[int, str | None] = {}
+        chunk_size = 900
+        for start in range(0, len(message_ids), chunk_size):
+            chunk = [int(mid) for mid in message_ids[start : start + chunk_size]]
+            placeholders = ", ".join("?" for _ in chunk)
+            rows = self.conn.execute(
+                f"SELECT message_id, ocr_status FROM {Table.CHAT_HISTORY.value} WHERE message_id IN ({placeholders})",
+                chunk,
+            ).fetchall()
+            for mid, status in rows:
+                statuses[int(mid)] = status
+        return statuses
+
+    def get_image_ids_for_ocr(self, retry_statuses: tuple[str, ...] = (), limit: int | None = None) -> list[int]:
+        """Return image message_ids that still require OCR, ordered newest-first."""
+        target_statuses = [OCRStatus.PENDING.value, *retry_statuses]
+        placeholders = ", ".join("?" for _ in target_statuses)
+        sql = (
+            f"SELECT message_id FROM {Table.CHAT_HISTORY.value} "
+            f"WHERE message_type = 'image' AND (ocr_status IS NULL OR ocr_status IN ({placeholders})) "
+            "ORDER BY message_id DESC"
+        )
+        params: list = [*target_statuses]
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(int(limit))
+        rows = self.conn.execute(sql, params).fetchall()
+        return [int(row[0]) for row in rows]
+
+    def update_ocr_results(self, results: list[tuple[str, str, int]]) -> None:
+        """Persist (image_text, ocr_status, message_id) to both chat tables and mark updated IDs."""
+        if not results:
+            return
+
+        self.conn.execute("BEGIN")
+        try:
+            for table in (Table.CHAT_HISTORY, Table.CLEANED_CHAT_HISTORY):
+                self.conn.executemany(
+                    f"UPDATE {table.value} SET image_text = ?, ocr_status = ? WHERE message_id = ?",
+                    results,
+                )
+            self.conn.executemany(
+                "INSERT OR IGNORE INTO updated_message_ids (message_id) VALUES (?)",
+                ((int(mid),) for _, _, mid in results),
+            )
+            self.conn.execute("COMMIT")
+        except Exception:
+            if self.conn.in_transaction:
+                self.conn.execute("ROLLBACK")
+            raise

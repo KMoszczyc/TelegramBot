@@ -1,4 +1,4 @@
-*/5 * * * * /usr/local/bin/python3 /app/src/main_etl.py --days 1 >> /var/log/chat_etl.log 2>&1
-0 1-23 * * * /usr/local/bin/python3 /app/src/main_etl.py --days 3 >> /var/log/chat_etl.log 2>&1
-0 0 * * * /usr/local/bin/python3 /app/src/main_etl.py --days 7 >> /var/log/chat_etl.log 2>&1
-0 * * * * /usr/local/bin/python3 /app/src/word_stats_etl.py --days 1 >> /var/log/chat_etl.log 2>&1
+*/5 * * * * flock -n /tmp/chat_etl.lock /usr/local/bin/python3 /app/src/main_etl.py --days 1 >> /var/log/chat_etl.log 2>&1
+0 1-23 * * * flock -n /tmp/chat_etl.lock /usr/local/bin/python3 /app/src/main_etl.py --days 3 >> /var/log/chat_etl.log 2>&1
+0 0 * * * flock -n /tmp/chat_etl.lock /usr/local/bin/python3 /app/src/main_etl.py --days 7 >> /var/log/chat_etl.log 2>&1
+0 * * * * flock -n /tmp/word_stats_etl.lock /usr/local/bin/python3 /app/src/word_stats_etl.py --days 1 >> /var/log/chat_etl.log 2>&1

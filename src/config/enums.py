@@ -191,6 +191,13 @@ class DBSaveMode(Enum):
     FAIL = "fail"
 
 
+class OCRStatus(str, Enum):
+    PENDING = "pending"
+    DONE = "done"
+    MISSING = "missing"
+    ERROR = "error"
+
+
 # Events
 STEAL_EVENTS = [
     RandomFailureEvent("A swarm of angry bees stole your credits mid-escape — half gone!", lambda amount: -amount // 2),

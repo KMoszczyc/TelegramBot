@@ -5,7 +5,7 @@ from unittest.mock import MagicMock
 import pandas as pd
 import pytest
 
-from src.config.enums import DBSaveMode, MessageType, Table
+from src.config.enums import DBSaveMode, MessageType, OCRStatus, Table
 from src.models.db.db import DB
 from src.stats.chat_etl import ChatETL
 
@@ -132,3 +132,121 @@ class TestChatETLReactionUpdates:
 
         latest = etl.download_chat_history(1)
         assert latest.iloc[0]["reaction_emojis"] == ["👍", "🔥", "😂", "⭐"]
+
+
+class TestChatETLOCR:
+    def test_incremental_download_skips_already_done_images(self, etl_env, monkeypatch, tmp_path):
+        etl, db, api_handler = etl_env
+        img_1 = tmp_path / "101.jpg"
+        img_2 = tmp_path / "102.jpg"
+        img_1.write_bytes(b"img1")
+        img_2.write_bytes(b"img2")
+
+        monkeypatch.setattr("src.stats.chat_etl.core_utils.message_id_to_path", lambda mid, mt: str(tmp_path / f"{mid}.jpg"))
+        ocr_calls = []
+
+        def fake_ocr(path):
+            ocr_calls.append(path)
+            return ("", OCRStatus.DONE) if path.endswith("101.jpg") else ("meme text", OCRStatus.DONE)
+
+        monkeypatch.setattr("src.stats.chat_etl.OCR.extract_text_with_status", fake_ocr)
+
+        api_handler.get_chat_history.return_value = ([_make_message(101)], [MessageType.IMAGE])
+        api_handler.get_reactions.return_value = {}
+
+        # First pull: image 101 is OCR'd once and yields empty text with DONE status
+        etl.download_chat_history(1)
+        assert len(ocr_calls) == 1
+
+        # Second pull includes 101 (already DONE, even though image_text == "") and new 102
+        api_handler.get_chat_history.return_value = ([_make_message(101), _make_message(102)], [MessageType.IMAGE, MessageType.IMAGE])
+        etl.download_chat_history(1)
+
+        assert len(ocr_calls) == 2
+        assert ocr_calls[1].endswith("102.jpg")
+        stored = db.load_rows_by_message_ids(Table.CHAT_HISTORY, [101, 102]).set_index("message_id")
+        assert stored.loc[101, "ocr_status"] == OCRStatus.DONE.value
+        assert stored.loc[101, "image_text"] == ""
+        assert stored.loc[102, "ocr_status"] == OCRStatus.DONE.value
+        assert stored.loc[102, "image_text"] == "meme text"
+
+    def test_perform_bulk_ocr_batches_and_syncs_cleaned_table(self, etl_env, monkeypatch, tmp_path):
+        etl, db, api_handler = etl_env
+        monkeypatch.setattr("src.stats.chat_etl.core_utils.message_id_to_path", lambda mid, mt: str(tmp_path / f"{mid}.jpg"))
+        monkeypatch.setattr("src.stats.chat_etl.OCR.extract_text_with_status", lambda p: ("", OCRStatus.PENDING))
+
+        # Seed rows directly as pending in both tables
+        ts = pd.Timestamp("2025-01-10 10:00", tz="Europe/Warsaw")
+        chat_cols = [
+            "message_id",
+            "timestamp",
+            "user_id",
+            "first_name",
+            "last_name",
+            "username",
+            "text",
+            "image_text",
+            "ocr_status",
+            "reaction_emojis",
+            "reaction_user_ids",
+            "message_type",
+        ]
+        cleaned_cols = [
+            "message_id",
+            "timestamp",
+            "user_id",
+            "final_username",
+            "text",
+            "image_text",
+            "ocr_status",
+            "reaction_emojis",
+            "reaction_user_ids",
+            "message_type",
+        ]
+        db.save_dataframe(
+            pd.DataFrame(
+                [
+                    [1, ts, 111, "A", None, "a", "", "", OCRStatus.PENDING.value, [], [], "image"],
+                    [2, ts, 111, "A", None, "a", "", "keep", OCRStatus.DONE.value, [], [], "image"],
+                    [3, ts, 111, "A", None, "a", "", "", OCRStatus.PENDING.value, [], [], "image"],
+                ],
+                columns=chat_cols,
+            ),
+            Table.CHAT_HISTORY,
+            mode=DBSaveMode.UPSERT,
+        )
+        db.save_dataframe(
+            pd.DataFrame(
+                [
+                    [1, ts, 111, "user_a", "", "", OCRStatus.PENDING.value, [], [], "image"],
+                    [2, ts, 111, "user_a", "", "keep", OCRStatus.DONE.value, [], [], "image"],
+                    [3, ts, 111, "user_a", "", "", OCRStatus.PENDING.value, [], [], "image"],
+                ],
+                columns=cleaned_cols,
+            ),
+            Table.CLEANED_CHAT_HISTORY,
+            mode=DBSaveMode.UPSERT,
+        )
+
+        seen_ids = []
+
+        def fake_worker(task):
+            mid, _ = task
+            seen_ids.append(mid)
+            return f"ocr_{mid}", OCRStatus.DONE.value, mid
+
+        monkeypatch.setattr("src.stats.chat_etl.ocr_message_worker", fake_worker)
+
+        etl.perform_bulk_ocr(batch_size=1, workers=1)
+
+        assert sorted(seen_ids) == [1, 3]
+        cleaned = db.load_table(Table.CLEANED_CHAT_HISTORY).set_index("message_id")
+        assert cleaned.loc[1, "image_text"] == "ocr_1"
+        assert cleaned.loc[2, "image_text"] == "keep"
+        assert cleaned.loc[3, "image_text"] == "ocr_3"
+        assert sorted(db.pop_updated_message_ids()) == [1, 3]
+
+    def test_process_ocr_batch_multiprocess_missing_files(self, tmp_path):
+        batch = [(10, str(tmp_path / "missing_10.jpg")), (11, str(tmp_path / "missing_11.jpg"))]
+        results = ChatETL._process_ocr_batch(batch, workers=2)
+        assert results == [("", OCRStatus.MISSING.value, 10), ("", OCRStatus.MISSING.value, 11)]

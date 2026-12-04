@@ -19,6 +19,7 @@ class ChatMessageRow(BaseModel):
     username: str | None
     text: str | None
     image_text: str | None = ""
+    ocr_status: str | None = None
     reaction_emojis: list = []
     reaction_user_ids: list = []
     message_type: str
@@ -50,6 +51,7 @@ chat_history_schema = pa.DataFrameSchema(
         "username": pa.Column(str, nullable=True),  # string
         "text": pa.Column(str, nullable=True),  # string
         "image_text": pa.Column(str, nullable=True),  # string (nullable)
+        "ocr_status": pa.Column(str, nullable=True, required=False),  # string (nullable)
         "reaction_emojis": pa.Column(object, nullable=True),  # list (nullable)
         "reaction_user_ids": pa.Column(object, nullable=True),  # list (nullable)
         "message_type": pa.Column(str),  # string
@@ -66,6 +68,7 @@ cleaned_chat_history_schema = pa.DataFrameSchema(
         "final_username": pa.Column(str),  # string
         "text": pa.Column(str, nullable=True),  # string
         "image_text": pa.Column(str, nullable=True),
+        "ocr_status": pa.Column(str, nullable=True, required=False),
         "reaction_emojis": pa.Column(object, nullable=True),  # list (nullable)
         "reaction_user_ids": pa.Column(object, nullable=True),  # list (nullable)
         "message_type": pa.Column(str),  # string

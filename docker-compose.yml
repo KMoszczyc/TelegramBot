@@ -16,6 +16,7 @@ services:
   etl:
     container_name: ozjasz-etl
     restart: always
+    cpu_shares: 256
     build:
       context: .
       dockerfile: docker/Dockerfile_bot_etl

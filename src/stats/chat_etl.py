@@ -2,6 +2,7 @@ import logging
 import os
 import shutil
 import time
+from concurrent.futures import ProcessPoolExecutor
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -10,7 +11,7 @@ import pandas as pd
 import src.core.utils as core_utils
 import src.stats.utils as stats_utils
 from src.config.constants import BOT_MESSAGE_RETENION_IN_MINUTES, EXCLUDED_USER_IDS, TIMEZONE
-from src.config.enums import DBSaveMode, MessageType, Table
+from src.config.enums import DBSaveMode, MessageType, OCRStatus, Table
 from src.config.paths import TEMP_DIR, USERS_PATH
 from src.config.settings import BOT_ID
 from src.core.client_api_handler import ClientAPIHandler
@@ -23,7 +24,7 @@ from src.models.data.schemas import (
     users_schema,
 )
 from src.models.db.db import DB
-from src.stats.ocr import OCR
+from src.stats.ocr import OCR, init_ocr_worker, ocr_message_worker
 
 pd.set_option("display.max_columns", None)
 pd.set_option("display.max_rows", None)
@@ -40,7 +41,15 @@ class ChatETL:
         self.db = DB()
         self.client_api_handler = ClientAPIHandler(self.db)
 
-    def update(self, days: int, bulk_ocr=False):
+    def update(
+        self,
+        days: int,
+        bulk_ocr: bool = False,
+        ocr_workers: int = 2,
+        ocr_batch_size: int = 100,
+        ocr_limit: int | None = None,
+        retry_statuses: tuple[str, ...] = (),
+    ):
         log.info(f"Running chat ETL for the past: {days} days")
 
         # ETL
@@ -50,7 +59,12 @@ class ChatETL:
         self.generate_reactions_df(cleaned_chat_history_df)
 
         if bulk_ocr:
-            self.perform_bulk_ocr()
+            self.perform_bulk_ocr(
+                batch_size=ocr_batch_size,
+                workers=ocr_workers,
+                limit=ocr_limit,
+                retry_statuses=retry_statuses,
+            )
 
         # Validate
         self.validate_data()
@@ -71,6 +85,13 @@ class ChatETL:
         )
         log.info(f"Additional {len(message_ids_for_reaction_api_update)} messages pulled with more detailed reactions.")
 
+        image_msg_ids = [
+            int(msg.id)
+            for msg, msg_type in zip(latest_messages, message_types, strict=False)
+            if msg is not None and msg.sender is not None and msg_type == MessageType.IMAGE
+        ]
+        existing_ocr_statuses = self.db.get_ocr_statuses_for_ids(image_msg_ids) if image_msg_ids else {}
+
         for message, message_type in zip(latest_messages, message_types, strict=False):
             reaction_emojis, reaction_user_ids = [], []
             if message is None or message.sender is None:
@@ -88,10 +109,19 @@ class ChatETL:
                     )
 
             image_text = ""
-            # if message_type == MessageType.IMAGE and (old_chat_df is None or old_chat_df[old_chat_df['message_id'] == message.id].empty):
-            #     path = core_utils.message_id_to_path(message.id, MessageType.IMAGE)
-            #     image_text = OCR.extract_text_from_image(path)
-            #     ocr_count += 1
+            ocr_status = None
+            if message_type == MessageType.IMAGE:
+                existing_status = existing_ocr_statuses.get(int(message.id))
+                path = core_utils.message_id_to_path(message.id, MessageType.IMAGE)
+                should_ocr = existing_status in (None, OCRStatus.PENDING.value) or (
+                    existing_status == OCRStatus.MISSING.value and path is not None and os.path.exists(path)
+                )
+                if should_ocr:
+                    image_text, status_enum = OCR.extract_text_with_status(path)
+                    ocr_status = status_enum.value
+                    ocr_count += 1
+                else:
+                    ocr_status = existing_status
 
             row = ChatMessageRow(
                 message_id=int(message.id),
@@ -102,11 +132,15 @@ class ChatETL:
                 username=message.sender.username,
                 text=message.text,
                 image_text=image_text,
+                ocr_status=ocr_status,
                 reaction_emojis=reaction_emojis,
                 reaction_user_ids=reaction_user_ids,
                 message_type=message_type.value,
             )
             data.append(row.model_dump())
+
+        if not data:
+            return pd.DataFrame()
 
         latest_chat_df = pd.DataFrame(data)
         data_pull_start_dt = (datetime.now(tz=ZoneInfo(TIMEZONE)) - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
@@ -123,37 +157,56 @@ class ChatETL:
         self.db.save_dataframe(latest_chat_df, Table.CHAT_HISTORY, mode=DBSaveMode.UPSERT)
         return latest_chat_df
 
-    def perform_bulk_ocr(self):
-        chat_df = self.db.load_table(Table.CHAT_HISTORY)
-        if chat_df.empty or chat_df is None:
-            log.info("No chat history df, no ocr performed.")
+    def perform_bulk_ocr(
+        self,
+        batch_size: int = 100,
+        workers: int = 2,
+        limit: int | None = None,
+        retry_statuses: tuple[str, ...] = (),
+    ):
+        """Run OCR in checkpointed batches for image messages not yet marked done."""
+        image_ids = self.db.get_image_ids_for_ocr(retry_statuses=retry_statuses, limit=limit)
+        if not image_ids:
+            log.info("No pending images for bulk OCR.")
             return
 
-        image_chat_df = chat_df[chat_df["message_type"] == MessageType.IMAGE.value]
-        if image_chat_df.empty:
-            log.info("No images in the chat history, no ocr performed.")
+        total = len(image_ids)
+        batch_size = max(1, batch_size)
+        workers = max(1, workers)
+        log.info(f"Starting bulk OCR for {total} images (workers={workers}, batch_size={batch_size}).")
 
-        ocr_count = 0
-        missing_images = 0
-        log.info(f"Performing bulk ocr on {len(image_chat_df)} images out of {len(chat_df)} messages total.")
         start_time = time.time()
-        for i, row in image_chat_df.iterrows():
-            path = core_utils.message_id_to_path(row.message_id, MessageType.IMAGE)
-            if not os.path.exists(path):
-                missing_images += 1
-                chat_df.at[i, "image_text"] = ""
-                continue
-            image_text = OCR.extract_text_from_image(path)
-            chat_df.at[i, "image_text"] = image_text
-            ocr_count += 1
-        end_time = time.time()
+        processed = 0
+        detected = 0
+        missing = 0
+        errors = 0
 
-        ocr_text_detected_df = image_chat_df[image_chat_df["image_text"] != ""]
-        log.info(
-            f"OCR detected text in {len(ocr_text_detected_df)} images out of {ocr_count} images total, {missing_images} images were missing. It took {round(end_time - start_time, 2)} seconds."
-        )
-        # core_utils.save_df(chat_df, CHAT_HISTORY_PATH)
-        self.db.save_dataframe(chat_df, Table.CHAT_HISTORY, mode=DBSaveMode.UPSERT)
+        tasks = [(mid, core_utils.message_id_to_path(mid, MessageType.IMAGE)) for mid in image_ids]
+        for batch_start in range(0, total, batch_size):
+            batch = tasks[batch_start : batch_start + batch_size]
+            batch_results = self._process_ocr_batch(batch, workers)
+            self.db.update_ocr_results(batch_results)
+
+            processed += len(batch_results)
+            for text, status, _ in batch_results:
+                if status == OCRStatus.DONE.value and text != "":
+                    detected += 1
+                elif status == OCRStatus.MISSING.value:
+                    missing += 1
+                elif status == OCRStatus.ERROR.value:
+                    errors += 1
+
+            elapsed = round(time.time() - start_time, 2)
+            log.info(
+                f"Bulk OCR progress: {processed}/{total} processed ({detected} with text, {missing} missing, {errors} errors) in {elapsed}s."
+            )
+
+    @staticmethod
+    def _process_ocr_batch(batch: list[tuple[int, str]], workers: int) -> list[tuple[str, str, int]]:
+        if workers <= 1 or len(batch) <= 1:
+            return [ocr_message_worker(task) for task in batch]
+        with ProcessPoolExecutor(max_workers=workers, initializer=init_ocr_worker) as executor:
+            return list(executor.map(ocr_message_worker, batch, chunksize=8))
 
     def parse_reactions(self, msg, message_reactions, malformed_count, success):
         reaction_emojis, reaction_user_ids = [], []
@@ -193,6 +246,7 @@ class ChatETL:
                 "final_username",
                 "text",
                 "image_text",
+                "ocr_status",
                 "reaction_emojis",
                 "reaction_user_ids",
                 "message_type",
