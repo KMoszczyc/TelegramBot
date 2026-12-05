@@ -107,3 +107,25 @@ async def test_reset_command_limits_clears_poker_multiplier(bot_state):
     await bot_state.reset_command_limits(MagicMock())
     assert bot_state.can_use_poker_multiplier(101) is True
     assert bot_state.poker_multiplier_daily_count_map == {}
+
+
+def test_recap_session_cache_roundtrip_and_lru_eviction(bot_state):
+    from src.config.constants import RECAP_CACHE_MAX_SIZE
+    from src.config.enums import EmojiType
+    from src.models.data.recap import RecapGranularity, RecapSession
+
+    sessions = [
+        RecapSession(
+            session_id=f"s{i}",
+            headline=f"Recap {i}",
+            emoji_type=EmojiType.ALL,
+            granularity=RecapGranularity.MONTH,
+        )
+        for i in range(RECAP_CACHE_MAX_SIZE + 2)
+    ]
+    for s in sessions:
+        bot_state.save_recap_session(s)
+
+    assert bot_state.get_recap_session("s0") is None
+    assert bot_state.get_recap_session("s1") is None
+    assert bot_state.get_recap_session(f"s{RECAP_CACHE_MAX_SIZE + 1}") is not None

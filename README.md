@@ -62,6 +62,7 @@ On startup, the bot and ETL automatically apply pending Alembic migrations under
     - **`lastmessages (username, number[optional])`** - Display last x messages from chat history.
     - **`likechart (username[optional], period[optional])`** - Display the number of reactions received per day per user.
     - **`ozjasz (text_filter or [regex])`** - Best of Cyborg aus der Zukunft.
+    - **`recap (username[optional], period[optional], --text, --by)`** - Most reacted message/meme/video/GIF/audio per sub-period (defaults to past year by month, week -> daily, month -> weekly) with interactive tabs and media viewer. Also available as `/rewind` and `/sadrecap`.
     - **`sadmemes (username[optional], period[optional])`** - Top sad memes (images) sorted by the number of reactions.
     - **`sadmessages (username[optional], period[optional])`** - Top sad messages sorted by the number of reactions, filtered on negative emojis: `['👎', '😢', '😭', '🤬', '🤡', '💩', '😫', '😩', '🥶', '🤨', '🧐', '🙃', '😒', '😠', '😣', '🗿']`.
     - **`setusername (new_username)`** - Set your new username.

@@ -223,8 +223,11 @@ def test_filter_df_in_range(start_dt, end_dt, expected_count):
         pytest.param(PeriodFilterMode.TODAY, -1, 1, id="today"),
         pytest.param(PeriodFilterMode.YESTERDAY, -1, 2, id="yesterday"),
         pytest.param(PeriodFilterMode.WEEK, -1, 4, id="week"),
+        pytest.param(PeriodFilterMode.WEEK, 2, 5, id="2_weeks"),
         pytest.param(PeriodFilterMode.MONTH, -1, 5, id="month"),
+        pytest.param(PeriodFilterMode.MONTH, 3, 7, id="3_months"),
         pytest.param(PeriodFilterMode.YEAR, -1, 8, id="year"),
+        pytest.param(PeriodFilterMode.YEAR, 2, 10, id="2_years"),
         pytest.param(PeriodFilterMode.TOTAL, -1, 11, id="total"),
     ],
 )

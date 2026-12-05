@@ -16,6 +16,7 @@ from src.config.constants import (
     POKER_CALLBACK_PREFIX,
     QUIZ_REPLAY_CALLBACK_PREFIX,
     QUIZ_TIP_CALLBACK_PREFIX,
+    RECAP_CALLBACK_PREFIX,
     TOP_CITIES_TIP_CALLBACK_PREFIX,
     TOP_COUNTRIES_TIP_CALLBACK_PREFIX,
     TOURNAMENT_LOBBY_CALLBACK_PREFIX,
@@ -121,6 +122,7 @@ class OzjaszBot:
         self.application.add_handler(
             CallbackQueryHandler(self.quiz_commands.btn_wordle_tip_callback, pattern=f"^{WORDLE_TIP_CALLBACK_PREFIX}")
         )
+        self.application.add_handler(CallbackQueryHandler(self.chat_commands.btn_recap_callback, pattern=f"^{RECAP_CALLBACK_PREFIX}"))
         self.application.add_handler(CallbackQueryHandler(self.quiz_commands.btn_quiz_callback))
         self.application.add_handler(MessageHandler(filters.TEXT & (~filters.COMMAND), self.quiz_commands.handle_map_quiz_answer), group=1)
         self.application.add_handler(MessageHandler(filters.TEXT & (~filters.COMMAND), self.quiz_commands.handle_flag_quiz_answer), group=3)
@@ -201,6 +203,9 @@ class OzjaszBot:
             "topaudio": lambda update, context: self.chat_commands.cmd_media_by_reactions(
                 update, context, MessageType.AUDIO, EmojiType.ALL
             ),
+            "recap": lambda update, context: self.chat_commands.cmd_recap(update, context, EmojiType.ALL),
+            "rewind": lambda update, context: self.chat_commands.cmd_recap(update, context, EmojiType.ALL),
+            "sadrecap": lambda update, context: self.chat_commands.cmd_recap(update, context, EmojiType.NEGATIVE),
             "lastmessages": self.chat_commands.cmd_last_messages,
             "displayusers": self.chat_commands.cmd_display_users,
             "setusername": self.chat_commands.cmd_set_username,

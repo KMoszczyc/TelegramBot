@@ -45,6 +45,9 @@ class TestOzjaszBot:
         assert "tournament" in commands_map
         assert "quiz" in commands_map
         assert "guessperson" in commands_map
+        assert "recap" in commands_map
+        assert "rewind" in commands_map
+        assert "sadrecap" in commands_map
 
         # Verify handlers and error handler were added
         assert mock_app.add_handlers.called

@@ -1,7 +1,10 @@
+from __future__ import annotations
+
 import datetime
 import logging
 import random
-from collections import defaultdict, deque
+from collections import OrderedDict, defaultdict, deque
+from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from src.config.constants import (
@@ -10,9 +13,13 @@ from src.config.constants import (
     MAX_POKER_MULTIPLIER_DAILY,
     MAX_REMINDERS_DAILY_USAGE,
     MAX_STEAL_CREDITS_DAILY,
+    RECAP_CACHE_MAX_SIZE,
     TIMEZONE,
 )
 from src.config.enums import HolyTextType
+
+if TYPE_CHECKING:
+    from src.models.data.recap import RecapSession
 
 log = logging.getLogger(__name__)
 
@@ -38,6 +45,7 @@ class BotState:
         self.recent_mystery_city_ids = deque(maxlen=25)
         self.available_quiz_id_map = {}
         self.quiz_replay_cache = defaultdict(dict)
+        self.recap_cache: OrderedDict[str, RecapSession] = OrderedDict()
 
         self.run_schedules(job_queue)
 
@@ -171,3 +179,17 @@ class BotState:
             if user_id in cache_dict:
                 return cache_dict, quiz_class
         return None
+
+    def save_recap_session(self, session: RecapSession) -> None:
+        """Store a recap session in an LRU-bounded cache so older sessions evict cleanly."""
+        self.recap_cache[session.session_id] = session
+        self.recap_cache.move_to_end(session.session_id)
+        while len(self.recap_cache) > RECAP_CACHE_MAX_SIZE:
+            self.recap_cache.popitem(last=False)
+
+    def get_recap_session(self, session_id: str) -> RecapSession | None:
+        """Return a cached recap session if still present, refreshing its LRU position."""
+        session = self.recap_cache.get(session_id)
+        if session is not None:
+            self.recap_cache.move_to_end(session_id)
+        return session

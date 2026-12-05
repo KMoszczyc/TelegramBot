@@ -497,56 +497,97 @@ async def send_message(
     text: str,
     path: str = "",
     reply_markup: InlineKeyboardMarkup | None = None,
+    parse_mode: str | None = None,
 ):
     log.info(f"Sending message: {text} with media type: {message_type} and media path: {path}")
+    msg = update.message or update.effective_message
+    thread_id = msg.message_thread_id if msg else None
+    extra_kwargs = {"parse_mode": parse_mode} if parse_mode is not None else {}
+    markup_kwargs = {"reply_markup": reply_markup} if reply_markup is not None else {}
+
     match message_type:
         case MessageType.GIF:
-            await context.bot.send_animation(
-                chat_id=update.effective_chat.id, animation=path, caption=text, message_thread_id=update.message.message_thread_id
+            return await context.bot.send_animation(
+                chat_id=update.effective_chat.id,
+                animation=path,
+                caption=text,
+                message_thread_id=thread_id,
+                **extra_kwargs,
+                **markup_kwargs,
             )
         case MessageType.VIDEO:
-            await context.bot.send_video(
-                chat_id=update.effective_chat.id, video=path, caption=text, message_thread_id=update.message.message_thread_id
+            return await context.bot.send_video(
+                chat_id=update.effective_chat.id,
+                video=path,
+                caption=text,
+                message_thread_id=thread_id,
+                **extra_kwargs,
+                **markup_kwargs,
             )
         case MessageType.VIDEO_NOTE:
-            await context.bot.send_video_note(
-                chat_id=update.effective_chat.id, video_note=path, message_thread_id=update.message.message_thread_id
+            video_note_msg = await context.bot.send_video_note(
+                chat_id=update.effective_chat.id, video_note=path, message_thread_id=thread_id
             )
             if text != "":
-                await context.bot.send_message(
-                    chat_id=update.effective_chat.id, text=text, message_thread_id=update.message.message_thread_id
+                return await context.bot.send_message(
+                    chat_id=update.effective_chat.id, text=text, message_thread_id=thread_id, **extra_kwargs, **markup_kwargs
                 )
+            return video_note_msg
         case MessageType.IMAGE:
-            await context.bot.send_photo(
+            return await context.bot.send_photo(
                 chat_id=update.effective_chat.id,
                 photo=path,
                 caption=text,
-                message_thread_id=update.message.message_thread_id,
+                message_thread_id=thread_id,
                 reply_markup=reply_markup,
+                **extra_kwargs,
             )
         case MessageType.AUDIO:
-            await context.bot.send_audio(
-                chat_id=update.effective_chat.id, audio=path, caption=text, message_thread_id=update.message.message_thread_id
+            return await context.bot.send_audio(
+                chat_id=update.effective_chat.id,
+                audio=path,
+                caption=text,
+                message_thread_id=thread_id,
+                **extra_kwargs,
+                **markup_kwargs,
             )
         case MessageType.VOICE:
-            await context.bot.send_voice(
-                chat_id=update.effective_chat.id, voice=path, caption=text, message_thread_id=update.message.message_thread_id
+            return await context.bot.send_voice(
+                chat_id=update.effective_chat.id,
+                voice=path,
+                caption=text,
+                message_thread_id=thread_id,
+                **extra_kwargs,
+                **markup_kwargs,
             )
         case MessageType.TEXT:
-            await context.bot.send_message(
+            return await context.bot.send_message(
                 chat_id=update.effective_chat.id,
                 text=text,
-                message_thread_id=update.message.message_thread_id,
+                message_thread_id=thread_id,
                 reply_markup=reply_markup,
+                **extra_kwargs,
             )
         case MessageType.MARKDOWN_TEXT:
-            await context.bot.send_message(
+            return await context.bot.send_message(
                 chat_id=update.effective_chat.id,
                 text=text,
                 parse_mode=telegram.constants.ParseMode.MARKDOWN_V2,
                 message_thread_id=update.effective_message.message_thread_id,
                 reply_markup=reply_markup,
             )
+
+
+def build_telegram_message_link(chat_id: int | None, chat_username: str | None, message_id: int) -> str | None:
+    """Build a clickable Telegram deep link for supergroups or public chats, or None if unsupported."""
+    if chat_username:
+        return f"https://t.me/{chat_username}/{message_id}"
+    if chat_id is None:
+        return None
+    chat_str = str(chat_id)
+    if chat_str.startswith("-100"):
+        return f"https://t.me/c/{chat_str[4:]}/{message_id}"
+    return None
 
 
 def roll(probability):

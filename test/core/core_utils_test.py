@@ -659,3 +659,18 @@ def test_get_bot_commands(tmp_path, file_content, expected_commands):
     for bot_cmd, (exp_cmd, exp_desc) in zip(result, expected_commands, strict=False):
         assert bot_cmd.command == exp_cmd
         assert bot_cmd.description == exp_desc
+
+
+@pytest.mark.parametrize(
+    "chat_id, chat_username, message_id, expected",
+    [
+        pytest.param(-1002097025658, None, 42, "https://t.me/c/2097025658/42", id="supergroup_id"),
+        pytest.param(-1002097025658, "my_public_group", 42, "https://t.me/my_public_group/42", id="public_username"),
+        pytest.param(123456, None, 42, None, id="private_chat_no_link"),
+        pytest.param(None, None, 42, None, id="missing_chat"),
+    ],
+)
+def test_build_telegram_message_link(chat_id, chat_username, message_id, expected):
+    from src.core.utils import build_telegram_message_link
+
+    assert build_telegram_message_link(chat_id, chat_username, message_id) == expected

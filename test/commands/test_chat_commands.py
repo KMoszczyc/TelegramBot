@@ -857,3 +857,283 @@ async def test_update_merges_new_rows(chat_commands, chat_df, reactions_df):
     assert new_row_id in chat_commands.reactions_df["message_id"].values
     # Existing rows should still be present
     assert 1 in chat_commands.chat_df["message_id"].values
+
+
+@pytest.mark.asyncio
+async def test_cmd_recap_defaults_to_year_and_saves_session(mocker, chat_commands, update, context):
+    mock_send = mocker.patch("src.commands.chat_commands.core_utils.send_message", new_callable=AsyncMock)
+    context.args = []
+
+    await chat_commands.cmd_recap(update, context, EmojiType.ALL)
+
+    mock_send.assert_awaited_once()
+    call_kwargs = mock_send.call_args
+    assert call_kwargs.args[2] == MessageType.TEXT
+    assert "Top Recap" in call_kwargs.args[3]
+    assert "by monthly" in call_kwargs.args[3]
+    assert call_kwargs.kwargs["reply_markup"] is not None
+    chat_commands.bot_state.save_recap_session.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_cmd_recap_invalid_by_flag_sends_error(mocker, chat_commands, update, context):
+    mock_send = mocker.patch("src.commands.chat_commands.core_utils.send_message", new_callable=AsyncMock)
+    context.args = ["week", "--by", "invalid"]
+
+    await chat_commands.cmd_recap(update, context, EmojiType.ALL)
+
+    mock_send.assert_awaited_once()
+    assert "Invalid --by value" in mock_send.call_args.args[3]
+    chat_commands.bot_state.save_recap_session.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_btn_recap_callback_switches_tab_sort_and_handles_expiry(mocker, chat_commands, update, context):
+    from src.models.data.recap import RecapGranularity, RecapSortOrder, RecapTab, build_recap_session
+
+    df = chat_commands.chat_df.copy()
+    df["reactions_num"] = df["reaction_emojis"].apply(len)
+    session = build_recap_session(
+        filtered_df=df,
+        headline="Top Recap (past year)",
+        emoji_type=EmojiType.ALL,
+        granularity=RecapGranularity.MONTH,
+        chat_id=-100123,
+    )
+    chat_commands.bot_state.get_recap_session.return_value = session
+
+    query = MagicMock()
+    query.data = f"recap:{session.session_id}:tab:text"
+    query.answer = AsyncMock()
+    query.edit_message_text = AsyncMock()
+    update.callback_query = query
+
+    await chat_commands.btn_recap_callback(update, context)
+    assert session.active_tab == RecapTab.TEXT
+    query.edit_message_text.assert_awaited_once()
+    query.answer.assert_awaited_once()
+
+    query.data = f"recap:{session.session_id}:sort:top"
+    query.edit_message_text.reset_mock()
+    query.answer.reset_mock()
+    await chat_commands.btn_recap_callback(update, context)
+    assert session.sort_order == RecapSortOrder.TOP_REACTIONS
+    query.edit_message_text.assert_awaited_once()
+
+    chat_commands.bot_state.get_recap_session.return_value = None
+    query.answer.reset_mock()
+    await chat_commands.btn_recap_callback(update, context)
+    query.answer.assert_awaited_once_with("This recap has expired. Run /recap again.")
+
+
+@pytest.mark.asyncio
+async def test_btn_recap_callback_browse_and_media_navigation(tmp_path, mocker, chat_commands, update, context):
+    from src.models.data.recap import RecapGranularity, build_recap_session
+
+    img1 = tmp_path / "1.jpg"
+    img2 = tmp_path / "2.jpg"
+    img1.write_bytes(b"img1")
+    img2.write_bytes(b"img2")
+    mocker.patch(
+        "src.models.data.recap.core_utils.message_id_to_path",
+        side_effect=lambda mid, _: str(img1) if mid == "10" else str(img2),
+    )
+    mock_send = mocker.patch("src.commands.chat_commands.core_utils.send_message", new_callable=AsyncMock)
+
+    df = pd.DataFrame(
+        [
+            (10, pd.Timestamp("2025-01-10 10:00", tz=TIMEZONE), 111, "user_a", "m1", None, ["👍"], [222], "image"),
+            (20, pd.Timestamp("2025-02-10 10:00", tz=TIMEZONE), 222, "user_b", "m2", None, ["🔥", "🔥"], [111, 333], "image"),
+        ],
+        columns=CHAT_COLS,
+    )
+    df["reactions_num"] = df["reaction_emojis"].apply(len)
+    session = build_recap_session(
+        filtered_df=df,
+        headline="Top Recap (past year)",
+        emoji_type=EmojiType.ALL,
+        granularity=RecapGranularity.MONTH,
+        chat_id=-100123,
+    )
+    chat_commands.bot_state.get_recap_session.return_value = session
+
+    query = MagicMock()
+    query.data = f"recap:{session.session_id}:browse:0"
+    query.answer = AsyncMock()
+    query.edit_message_media = AsyncMock()
+    query.message = MagicMock()
+    query.message.delete = AsyncMock()
+    update.callback_query = query
+
+    await chat_commands.btn_recap_callback(update, context)
+    mock_send.assert_awaited_once()
+    assert mock_send.call_args.args[2] == MessageType.IMAGE
+    assert "1/2 · Jan 2025" in mock_send.call_args.args[3]
+
+    query.data = f"recap:{session.session_id}:media:1"
+    await chat_commands.btn_recap_callback(update, context)
+    query.edit_message_media.assert_awaited_once()
+
+    query.data = f"recap:{session.session_id}:close:0"
+    await chat_commands.btn_recap_callback(update, context)
+    query.message.delete.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_cmd_recap_sad_mode_uses_negative_headline(mocker, chat_commands, update, context):
+    mock_send = mocker.patch("src.commands.chat_commands.core_utils.send_message", new_callable=AsyncMock)
+    context.args = ["total"]
+
+    await chat_commands.cmd_recap(update, context, EmojiType.NEGATIVE)
+
+    mock_send.assert_awaited_once()
+    assert "Top Sad Recap" in mock_send.call_args.args[3]
+
+
+@pytest.mark.asyncio
+async def test_btn_recap_callback_audio_gif_tabs_and_mixed_media_fallback(tmp_path, mocker, chat_commands, update, context):
+    import telegram
+
+    from src.models.data.recap import RecapGranularity, RecapTab, build_recap_session
+
+    img = tmp_path / "10.jpg"
+    gif = tmp_path / "20.mp4"
+    aud = tmp_path / "30.ogg"
+    for p in (img, gif, aud):
+        p.write_bytes(b"data")
+
+    path_map = {"10": str(img), "20": str(gif), "30": str(aud)}
+    mocker.patch(
+        "src.models.data.recap.core_utils.message_id_to_path",
+        side_effect=lambda mid, _: path_map.get(mid),
+    )
+    sent_viewer = MagicMock()
+    sent_viewer.message_id = 777
+    mock_send = mocker.patch(
+        "src.commands.chat_commands.core_utils.send_message",
+        new_callable=AsyncMock,
+        return_value=sent_viewer,
+    )
+    context.bot.edit_message_media = AsyncMock(side_effect=telegram.error.BadRequest("Type mismatch"))
+    context.bot.delete_message = AsyncMock()
+
+    df = pd.DataFrame(
+        [
+            (10, pd.Timestamp("2025-01-10 10:00", tz=TIMEZONE), 111, "user_a", "m1", None, ["👍"], [222], "image"),
+            (20, pd.Timestamp("2025-02-10 10:00", tz=TIMEZONE), 222, "user_b", "", None, ["😂"], [111], "gif"),
+            (30, pd.Timestamp("2025-03-10 10:00", tz=TIMEZONE), 333, "user_c", "", None, ["🎵", "🔥"], [111, 222], "audio"),
+        ],
+        columns=CHAT_COLS,
+    )
+    df["reactions_num"] = df["reaction_emojis"].apply(len)
+    session = build_recap_session(
+        filtered_df=df,
+        headline="Top Recap (past year)",
+        emoji_type=EmojiType.ALL,
+        granularity=RecapGranularity.MONTH,
+        chat_id=-100123,
+    )
+    chat_commands.bot_state.get_recap_session.return_value = session
+
+    query = MagicMock()
+    query.answer = AsyncMock()
+    query.edit_message_text = AsyncMock()
+    query.edit_message_media = AsyncMock(side_effect=telegram.error.BadRequest("Type mismatch"))
+    query.message = MagicMock()
+    query.message.delete = AsyncMock()
+    update.callback_query = query
+
+    # Clicking GIFs tab immediately auto-shows the GIF without requiring Browse Media
+    query.data = f"recap:{session.session_id}:tab:gifs"
+    await chat_commands.btn_recap_callback(update, context)
+    assert session.active_tab == RecapTab.GIFS
+    assert session.viewer_message_id == 777
+    mock_send.assert_awaited_once()
+    assert mock_send.call_args.args[2] == MessageType.GIF
+
+    # Switching to Audio tab attempts to update viewer 777, falls back on BadRequest, and cleans up old viewer
+    mock_send.reset_mock()
+    query.data = f"recap:{session.session_id}:tab:audio"
+    await chat_commands.btn_recap_callback(update, context)
+    assert session.active_tab == RecapTab.AUDIO
+    context.bot.edit_message_media.assert_awaited_once()
+    mock_send.assert_awaited_once()
+    assert mock_send.call_args.args[2] == MessageType.AUDIO
+    assert "1/1 · Mar 2025" in mock_send.call_args.args[3]
+    context.bot.delete_message.assert_awaited_once_with(chat_id=999, message_id=777)
+
+    # Stepping onto audio in All tab falls back to repost + delete when Telegram rejects media class swap
+    session.active_tab = RecapTab.ALL
+    mock_send.reset_mock()
+    query.data = f"recap:{session.session_id}:media:2"
+    await chat_commands.btn_recap_callback(update, context)
+    mock_send.assert_awaited_once()
+    assert mock_send.call_args.args[2] == MessageType.AUDIO
+    query.message.delete.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_btn_recap_callback_auto_shows_and_updates_viewer_across_media_tabs(tmp_path, mocker, chat_commands, update, context):
+    from src.models.data.recap import RecapGranularity, RecapTab, build_recap_session
+
+    img = tmp_path / "10.jpg"
+    vid = tmp_path / "20.mp4"
+    img.write_bytes(b"img")
+    vid.write_bytes(b"vid")
+    mocker.patch(
+        "src.models.data.recap.core_utils.message_id_to_path",
+        side_effect=lambda mid, _: str(img) if mid == "10" else str(vid),
+    )
+    sent_viewer = MagicMock()
+    sent_viewer.message_id = 555
+    mock_send = mocker.patch(
+        "src.commands.chat_commands.core_utils.send_message",
+        new_callable=AsyncMock,
+        return_value=sent_viewer,
+    )
+    context.bot.edit_message_media = AsyncMock()
+
+    df = pd.DataFrame(
+        [
+            (10, pd.Timestamp("2025-01-10 10:00", tz=TIMEZONE), 111, "user_a", "m1", None, ["👍"], [222], "image"),
+            (20, pd.Timestamp("2025-02-10 10:00", tz=TIMEZONE), 222, "user_b", "v1", None, ["🔥"], [111], "video"),
+            (30, pd.Timestamp("2025-03-10 10:00", tz=TIMEZONE), 333, "user_c", "hi", None, ["❤️"], [111], "text"),
+        ],
+        columns=CHAT_COLS,
+    )
+    df["reactions_num"] = df["reaction_emojis"].apply(len)
+    session = build_recap_session(
+        filtered_df=df,
+        headline="Top Recap (past year)",
+        emoji_type=EmojiType.ALL,
+        granularity=RecapGranularity.MONTH,
+        chat_id=-100123,
+    )
+    chat_commands.bot_state.get_recap_session.return_value = session
+
+    query = MagicMock()
+    query.answer = AsyncMock()
+    query.edit_message_text = AsyncMock()
+    update.callback_query = query
+
+    # Text tab does not auto-send media
+    query.data = f"recap:{session.session_id}:tab:text"
+    await chat_commands.btn_recap_callback(update, context)
+    mock_send.assert_not_awaited()
+
+    # Memes tab auto-sends meme viewer
+    query.data = f"recap:{session.session_id}:tab:memes"
+    await chat_commands.btn_recap_callback(update, context)
+    assert session.active_tab == RecapTab.MEMES
+    assert session.viewer_message_id == 555
+    mock_send.assert_awaited_once()
+    assert mock_send.call_args.args[2] == MessageType.IMAGE
+
+    # Videos tab edits the already-open viewer 555 in-place instead of sending a duplicate message
+    mock_send.reset_mock()
+    query.data = f"recap:{session.session_id}:tab:videos"
+    await chat_commands.btn_recap_callback(update, context)
+    assert session.active_tab == RecapTab.VIDEOS
+    mock_send.assert_not_awaited()
+    context.bot.edit_message_media.assert_awaited_once()
+    assert context.bot.edit_message_media.await_args.kwargs["message_id"] == 555

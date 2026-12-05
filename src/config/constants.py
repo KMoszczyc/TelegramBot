@@ -72,6 +72,8 @@ POKER_BLIND_ESCALATION_FACTOR = 1.5
 POKER_BLIND_ESCALATION_INTERVAL = 2
 POKER_CALLBACK_PREFIX = "poker:"
 TOURNAMENT_LOBBY_CALLBACK_PREFIX = "tourlobby:"
+RECAP_CALLBACK_PREFIX = "recap:"
+RECAP_CACHE_MAX_SIZE = 50
 POKER_BOT_NAMES = ("🤖 Ozjasz", "🤖 Boczek", "🤖 Bartosiak", "🤖 Wałęsa", "🤖 Ferdek", "🤖 Paździoch", "🤖 Tusk")
 
 ROULETTE_NUMBERS = range(37)

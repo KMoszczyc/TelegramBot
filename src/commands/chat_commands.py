@@ -1,17 +1,20 @@
 import asyncio
+import contextlib
 import logging
 
 import pandas as pd
+import telegram
 from telegram import Update
 from telegram.ext import ContextTypes
 
 import src.commands.helpers.chat_summary as chat_summary
 import src.core.utils as core_utils
+import src.models.data.recap as recap
 import src.stats.metrics as stats_metrics
 import src.stats.utils as stats_utils
 from src.config.assets import Assets
 from src.config.constants import MAX_CWEL_USAGE_DAILY, MAX_NICKNAMES_NUM, MAX_USERNAME_LENGTH, TIMEZONE
-from src.config.enums import ArgType, ChartType, EmojiType, ErrorMessage, MessageType, Table
+from src.config.enums import ArgType, ChartType, EmojiType, ErrorMessage, MessageType, PeriodFilterMode, Table
 from src.config.paths import CHAT_VIDEO_NOTES_DIR_PATH, USERS_PATH
 from src.core.client_api_handler import BOT_ID
 from src.core.command_logger import CommandLogger
@@ -80,12 +83,24 @@ class ChatCommands:
 
         log.info("Incremental update finished.")
 
-    def preprocess_input(self, command_args, emoji_type: EmojiType = EmojiType.ALL):
+    def preprocess_input(
+        self,
+        command_args,
+        emoji_type: EmojiType = EmojiType.ALL,
+        default_period_mode: PeriodFilterMode | None = None,
+    ):
         # self.update()
-
+        raw_args_lower = {arg.lower() for arg in (command_args.args or [])}
         command_args = core_utils.parse_args(self.users_df, command_args)
         if command_args.error != "":
             return self.chat_df, self.reactions_df, command_args
+
+        if (
+            default_period_mode is not None
+            and command_args.period_mode == PeriodFilterMode.TOTAL
+            and PeriodFilterMode.TOTAL.value not in raw_args_lower
+        ):
+            command_args.period_mode = default_period_mode
 
         filtered_chat_df = stats_utils.filter_by_time_df(self.chat_df, command_args)
         filtered_reactions_df = stats_utils.filter_by_time_df(self.reactions_df, command_args)
@@ -198,6 +213,226 @@ class ChatCommands:
             current_message_type = MessageType(row["message_type"])
             path = core_utils.message_id_to_path(str(row["message_id"]), current_message_type)
             await core_utils.send_message(update, context, current_message_type, text, path)
+
+    async def cmd_recap(self, update: Update, context: ContextTypes.DEFAULT_TYPE, emoji_type: EmojiType = EmojiType.ALL):
+        """Show the most-reacted message/media per sub-period with interactive filters and media browsing."""
+        command_args = CommandArgs(
+            args=context.args,
+            expected_args=[ArgType.USER, ArgType.PERIOD],
+            optional=[True, True],
+            available_named_args={"text": ArgType.STRING, "by": ArgType.STRING},
+            max_string_length=50,
+        )
+        chat_df, _, command_args = self.preprocess_input(command_args, emoji_type, default_period_mode=PeriodFilterMode.YEAR)
+        if command_args.error != "":
+            await core_utils.send_message(update, context, MessageType.TEXT, command_args.error)
+            return
+
+        by_override = None
+        if "by" in command_args.named_args:
+            by_override = recap.parse_recap_granularity(command_args.named_args["by"])
+            if by_override is None:
+                await core_utils.send_message(
+                    update,
+                    context,
+                    MessageType.TEXT,
+                    f"Invalid --by value '{command_args.named_args['by']}'. Use one of: hour, day, week, month, year.",
+                )
+                return
+
+        label = stats_utils.emoji_sentiment_to_label(emoji_type)
+        headline = core_utils.generate_response_headline(command_args, label=f"{label} Recap").rstrip(":")
+        granularity = recap.resolve_recap_granularity(command_args, chat_df, by_override)
+        text_filter = command_args.named_args.get("text")
+        chat = update.effective_chat
+        session = recap.build_recap_session(
+            filtered_df=chat_df,
+            headline=headline,
+            emoji_type=emoji_type,
+            granularity=granularity,
+            text_filter=text_filter,
+            show_username=command_args.user is None,
+            chat_id=chat.id if chat else None,
+            chat_username=chat.username if chat else None,
+        )
+        self.bot_state.save_recap_session(session)
+
+        html_text, page, total_pages = recap.render_recap_page(session, page=0)
+        keyboard = recap.build_recap_list_keyboard(session, page, total_pages)
+        await core_utils.send_message(
+            update,
+            context,
+            MessageType.TEXT,
+            html_text,
+            reply_markup=keyboard,
+            parse_mode=telegram.constants.ParseMode.HTML,
+        )
+
+    async def _send_recap_media_item(
+        self,
+        update: Update,
+        context: ContextTypes.DEFAULT_TYPE,
+        session: recap.RecapSession,
+        item: recap.RecapItem,
+        index: int,
+        total: int,
+    ) -> None:
+        """Send a recap media item message and record it as the active viewer."""
+        caption = recap.build_recap_media_caption(item, index, total, session)
+        keyboard = recap.build_recap_media_keyboard(session, item, index, total)
+        send_type = MessageType.VIDEO if item.message_type == MessageType.VIDEO_NOTE else item.message_type
+        sent = await core_utils.send_message(
+            update,
+            context,
+            send_type,
+            caption,
+            path=item.media_path or "",
+            reply_markup=keyboard,
+            parse_mode=telegram.constants.ParseMode.HTML,
+        )
+        sent_id = getattr(sent, "message_id", None)
+        if isinstance(sent_id, int):
+            session.viewer_message_id = sent_id
+
+    async def _edit_or_repost_recap_media(
+        self,
+        update: Update,
+        context: ContextTypes.DEFAULT_TYPE,
+        session: recap.RecapSession,
+        raw_index: int,
+        viewer_query=None,
+    ) -> str | None:
+        """Open or update the recap media viewer; returns a user-facing error notice or None."""
+        media_items = recap.get_media_items(session)
+        if not media_items:
+            return "No media items in this view."
+
+        index = raw_index % len(media_items)
+        item = media_items[index]
+        caption = recap.build_recap_media_caption(item, index, len(media_items), session)
+        keyboard = recap.build_recap_media_keyboard(session, item, index, len(media_items))
+
+        if viewer_query is None and session.viewer_message_id is None:
+            await self._send_recap_media_item(update, context, session, item, index, len(media_items))
+            return None
+
+        try:
+            input_media = recap.build_input_media(item, caption)
+        except (FileNotFoundError, ValueError):
+            return "Media file is no longer available on disk."
+
+        try:
+            if viewer_query is not None:
+                await viewer_query.edit_message_media(media=input_media, reply_markup=keyboard)
+            elif update.effective_chat and session.viewer_message_id is not None:
+                await context.bot.edit_message_media(
+                    chat_id=update.effective_chat.id,
+                    message_id=session.viewer_message_id,
+                    media=input_media,
+                    reply_markup=keyboard,
+                )
+        except telegram.error.BadRequest as e:
+            if "message is not modified" not in str(e).lower():
+                # Telegram rejects editing between audio and photo/video media classes or deleted viewers; repost and clean up.
+                old_viewer_id = session.viewer_message_id
+                await self._send_recap_media_item(update, context, session, item, index, len(media_items))
+                if viewer_query is not None and viewer_query.message:
+                    with contextlib.suppress(telegram.error.TelegramError):
+                        await viewer_query.message.delete()
+                elif old_viewer_id is not None and update.effective_chat:
+                    with contextlib.suppress(telegram.error.TelegramError):
+                        await context.bot.delete_message(chat_id=update.effective_chat.id, message_id=old_viewer_id)
+        return None
+
+    async def _handle_recap_list_action(
+        self,
+        update: Update,
+        context: ContextTypes.DEFAULT_TYPE,
+        query,
+        session: recap.RecapSession,
+        action: str,
+        value: str,
+    ) -> None:
+        """Apply tab, sort, or page updates to an existing /recap summary message."""
+        page = 0
+        try:
+            if action == "tab":
+                session.active_tab = recap.RecapTab(value)
+            elif action == "sort":
+                session.sort_order = recap.RecapSortOrder(value)
+            else:
+                page = int(value)
+        except ValueError:
+            await query.answer()
+            return
+
+        html_text, clamped_page, total_pages = recap.render_recap_page(session, page=page)
+        keyboard = recap.build_recap_list_keyboard(session, clamped_page, total_pages)
+        try:
+            await query.edit_message_text(
+                text=html_text,
+                parse_mode=telegram.constants.ParseMode.HTML,
+                reply_markup=keyboard,
+            )
+        except telegram.error.BadRequest as e:
+            if "message is not modified" not in str(e).lower():
+                raise
+
+        should_sync_media = (action == "tab" and session.active_tab in recap.MEDIA_RECAP_TABS) or (
+            action == "sort" and session.viewer_message_id is not None
+        )
+        if should_sync_media and recap.get_media_items(session):
+            await self._edit_or_repost_recap_media(update, context, session, raw_index=0)
+
+        await query.answer()
+
+    async def _handle_recap_media_action(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE, query, session: recap.RecapSession, action: str, value: str
+    ) -> None:
+        """Open or step through the in-place /recap media viewer."""
+        try:
+            raw_index = int(value)
+        except ValueError:
+            await query.answer()
+            return
+
+        viewer_query = query if action == "media" else None
+        if action == "browse":
+            session.viewer_message_id = None
+        notice = await self._edit_or_repost_recap_media(update, context, session, raw_index, viewer_query=viewer_query)
+        await query.answer(notice) if notice else await query.answer()
+
+    async def btn_recap_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Handle inline tab, sort, pagination, and media-viewer callbacks for /recap."""
+        query = update.callback_query
+        if not query:
+            return
+
+        parsed = recap.parse_recap_callback_data(query.data)
+        if not parsed:
+            await query.answer()
+            return
+
+        session_id, action, value = parsed
+        session = self.bot_state.get_recap_session(session_id)
+        if session is None:
+            await query.answer("This recap has expired. Run /recap again.")
+            return
+
+        if action in {"tab", "sort", "page"}:
+            await self._handle_recap_list_action(update, context, query, session, action, value)
+            return
+
+        if action in {"browse", "media"}:
+            await self._handle_recap_media_action(update, context, query, session, action, value)
+            return
+
+        if action == "close":
+            session.viewer_message_id = None
+            if query.message:
+                with contextlib.suppress(telegram.error.TelegramError):
+                    await query.message.delete()
+        await query.answer()
 
     async def cmd_last_messages(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Display last n messages from chat history"""

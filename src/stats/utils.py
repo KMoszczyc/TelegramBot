@@ -86,6 +86,7 @@ def filter_by_time_df(df, command_args, time_column="timestamp"):
     today_dt = get_today_midnight_dt()
     period_mode, period_time = command_args.period_mode, command_args.period_time
     dt_now = get_dt_now()
+    multiplier = period_time if period_time > 0 else 1
 
     match period_mode:
         case PeriodFilterMode.SECOND:
@@ -101,11 +102,11 @@ def filter_by_time_df(df, command_args, time_column="timestamp"):
         case PeriodFilterMode.YESTERDAY:
             return df[(df[time_column] >= today_dt - timedelta(days=1)) & (df[time_column] < today_dt)]
         case PeriodFilterMode.WEEK:
-            return df[df[time_column] >= today_dt - timedelta(days=7)]
+            return df[df[time_column] >= today_dt - timedelta(days=7 * multiplier)]
         case PeriodFilterMode.MONTH:
-            return df[df[time_column] >= today_dt - timedelta(days=30)]
+            return df[df[time_column] >= today_dt - timedelta(days=30 * multiplier)]
         case PeriodFilterMode.YEAR:
-            return df[df[time_column] >= today_dt - timedelta(days=365)]
+            return df[df[time_column] >= today_dt - timedelta(days=365 * multiplier)]
         case PeriodFilterMode.TOTAL:
             return df.copy(deep=True)
         case PeriodFilterMode.DATE:
