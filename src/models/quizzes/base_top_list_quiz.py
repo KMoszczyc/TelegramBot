@@ -1,7 +1,5 @@
 """Shared base structures, utilities, and abstract game class for Top List Quizzes."""
 
-from __future__ import annotations
-
 import math
 import random
 import re
@@ -59,6 +57,14 @@ class Pool:
     def extra_dict(self) -> dict[str, str]:
         """Return `extra` as a plain dict for convenient key lookup."""
         return dict(self.extra)
+
+    @property
+    def history_key(self) -> str:
+        """Canonical identifier for per-user history tracking."""
+        if self.extra:
+            extra_part = ",".join(f"{k}={v}" for k, v in sorted(self.extra))
+            return f"{self.kind.value}:{self.target}:{extra_part}"
+        return f"{self.kind.value}:{self.target}"
 
     @property
     def description(self) -> str:

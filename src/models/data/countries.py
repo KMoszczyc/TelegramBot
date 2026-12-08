@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 
 from src.config.paths import COUNTRIES_PATH
+from src.models.quizzes.quiz_history import QuizHistorySelector
 
 log = logging.getLogger(__name__)
 
@@ -97,18 +98,20 @@ class Countries:
         random.shuffle(indices)
         self._shuffle_queue = indices
 
-    def pop_random_country(self, filtered_df: pd.DataFrame | None = None) -> dict:
-        """Return one country as a dict.
+    def pop_random_country(
+        self,
+        filtered_df: pd.DataFrame | None = None,
+        selector: QuizHistorySelector | None = None,
+        quiz_type: str = "flag",
+    ) -> dict:
+        """Return one country as a dict, using per-user history when *selector* is given."""
+        if selector is not None:
+            target_df = filtered_df if filtered_df is not None else self.df
+            if target_df.empty:
+                raise ValueError("No countries match the specified filters.")
+            rows = target_df.to_dict("records")
+            return selector.pick_item(quiz_type, rows, lambda r: str(r["country_code"]))
 
-        When *filtered_df* is given (difficulty / continent filter active) the
-        choice is a plain uniform sample from that sub-pool — the pool is
-        already constrained so the queue approach would not help much.
-
-        When called without a filter, uses a Fisher-Yates shuffle queue so that
-        every country appears exactly once before any country repeats, which
-        eliminates the birthday-paradox clustering that makes pure random.sample
-        feel non-random.
-        """
         if filtered_df is not None:
             return filtered_df.sample(n=1).iloc[0].to_dict()
         if not self._shuffle_queue:

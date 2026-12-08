@@ -7,6 +7,8 @@ from typing import Any
 
 import pandas as pd
 
+from src.models.quizzes.quiz_history import QuizHistorySelector
+
 
 class LetterState(str, Enum):
     ABSENT = "ABSENT"
@@ -263,6 +265,7 @@ class WordleDatasetLoader:
         dataset: str | None = None,
         length: int | None = 5,
         assets: Any | None = None,
+        selector: QuizHistorySelector | None = None,
     ) -> tuple[str, str, str, str]:
         """Select a random (word, source_quote, dataset_key, source_attribution) based on optional constraints."""
         pools = cls.load_words(assets)
@@ -282,11 +285,17 @@ class WordleDatasetLoader:
                 chosen_length = random.choice(available_lengths) if available_lengths else 5
 
         pair_list = dataset_pools.get(chosen_length, [])
-        if not pair_list:
-            fallback_pairs = [pair for pairs in dataset_pools.values() for pair in pairs]
-            chosen_entry = random.choice(fallback_pairs) if fallback_pairs else ("słowo", "", "")
+        candidates = pair_list if pair_list else [pair for pairs in dataset_pools.values() for pair in pairs]
+        if not candidates:
+            chosen_entry: tuple[str, ...] = ("słowo", "", "")
+        elif selector is not None:
+            chosen_entry = selector.pick_item(
+                "wordle",
+                candidates,
+                lambda entry: f"{chosen_dataset}:{entry[0]}",
+            )
         else:
-            chosen_entry = random.choice(pair_list)
+            chosen_entry = random.choice(candidates)
 
         if len(chosen_entry) == 3:
             target_word, source_quote, source_attribution = chosen_entry

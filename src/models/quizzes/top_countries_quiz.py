@@ -2,6 +2,7 @@ import math
 import random
 from dataclasses import dataclass
 from enum import Enum
+from typing import Self
 
 import pandas as pd
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
@@ -31,6 +32,7 @@ from src.models.quizzes.base_top_list_quiz import (
     sanitize_guess,
 )
 from src.models.quizzes.flag_quiz import FlagQuiz
+from src.models.quizzes.quiz_history import QuizHistorySelector
 from src.models.quizzes.quiz_matcher import find_best_top_country_match, get_known_country_names
 
 QUIZ_TYPE = "topcountries"
@@ -55,6 +57,7 @@ __all__ = [
     "build_tip_callback_data",
     "build_valid_answers",
     "calculate_reward",
+    "country_pool_history_key",
     "format_value",
     "get_eligible_pools",
     "get_list_size",
@@ -64,6 +67,7 @@ __all__ = [
     "parse_metric",
     "parse_tip_callback_data",
     "pick_pool",
+    "pick_pool_and_metric",
     "render_strikes",
     "sanitize_guess",
 ]
@@ -150,6 +154,51 @@ def get_eligible_pools(df: pd.DataFrame, language: Language = Language.EN) -> li
             if size is not None:
                 pools.append(Pool(kind, str(key), size))
     return pools
+
+
+def country_pool_history_key(pool: Pool, metric: Metric, language: Language = Language.EN) -> str:
+    """Build the canonical per-user history key for a top-countries (pool, metric) pair."""
+    if pool.kind == PoolKind.LETTER:
+        return f"{pool.kind.value}:{pool.target}:{metric.short_name}:{language.value}"
+    return f"{pool.kind.value}:{pool.target}:{metric.short_name}"
+
+
+def _pool_identity(history_key: str) -> str:
+    parts = history_key.split(":", 2)
+    return f"{parts[0]}:{parts[1]}" if len(parts) >= 2 else history_key
+
+
+def pick_pool_and_metric(
+    df: pd.DataFrame,
+    metric: Metric | None = None,
+    language: Language = Language.EN,
+    rng: random.Random | None = None,
+    selector: QuizHistorySelector | None = None,
+) -> tuple[Pool, Metric]:
+    """Pick a (pool, metric) pair balancing Continent vs Letter cycles and avoiding back-to-back same pool."""
+    r = rng or random
+    eligible = get_eligible_pools(df, language)
+    continent_pools = [p for p in eligible if p.kind == PoolKind.CONTINENT]
+    letter_pools = [p for p in eligible if p.kind == PoolKind.LETTER]
+    groups = [group for group in (continent_pools, letter_pools) if group]
+    chosen_group = r.choice(groups)
+
+    metrics = [metric] if metric is not None else list(Metric)
+    candidates = [(p, m) for p in chosen_group for m in metrics]
+
+    if selector is None:
+        return r.choice(candidates)
+
+    last_key = selector.get_last_item_key(QUIZ_TYPE)
+    last_pool_id = _pool_identity(last_key) if last_key else None
+    preferred_filter = (lambda key: _pool_identity(key) != last_pool_id) if last_pool_id else None
+    return selector.pick_item(
+        QUIZ_TYPE,
+        candidates,
+        lambda pm: country_pool_history_key(pm[0], pm[1], language),
+        preferred_filter=preferred_filter,
+        rng=r,
+    )
 
 
 def pick_pool(
@@ -243,11 +292,16 @@ class TopCountriesGame(BaseTopListGame):
         pool: Pool | None = None,
         language: Language = Language.EN,
         rng: random.Random | None = None,
-    ) -> "TopCountriesGame":
+        selector: QuizHistorySelector | None = None,
+    ) -> Self:
         """Build a new game from the countries dataframe, choosing the metric and pool at random when not given."""
         rng = rng or random
-        metric = metric or rng.choice(list(Metric))
-        pool = pool or pick_pool(countries_df, rng=rng, language=language)
+        if pool is None:
+            pool, metric = pick_pool_and_metric(countries_df, metric=metric, language=language, rng=rng, selector=selector)
+        else:
+            metric = metric or rng.choice(list(Metric))
+            if selector is not None:
+                selector.mark_seen(QUIZ_TYPE, country_pool_history_key(pool, metric, language))
         top_df = get_pool_df(countries_df, pool, language).sort_values(metric.column, ascending=False, kind="stable").head(pool.size)
         col = language.column
         entries = [Entry(str(row[col]), float(row[metric.column]), build_valid_answers(row)) for row in top_df.to_dict("records")]

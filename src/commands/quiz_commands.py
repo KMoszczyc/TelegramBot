@@ -28,8 +28,8 @@ from src.config.constants import (
     WORDLE_TIP_CALLBACK_PREFIX,
 )
 from src.config.enums import QUIZ_EVENTS, ArgType, CreditActionType, MessageType, Table
-from src.core.credit_amount import CreditAmount
 from src.core.command_logger import CommandLogger
+from src.core.credit_amount import CreditAmount
 from src.core.job_persistance import JobPersistance
 from src.models.core.bot_state import BotState
 from src.models.core.credits import Credits
@@ -43,6 +43,7 @@ from src.models.quizzes.city_map_renderer import render_post_solve_map
 from src.models.quizzes.city_quiz import CityQuiz, generate_diagram, select_hint_cities
 from src.models.quizzes.flag_quiz import FlagQuiz
 from src.models.quizzes.map_quiz import MapQuiz
+from src.models.quizzes.quiz_history import QuizHistorySelector
 from src.models.quizzes.quiz_model import QuizModel
 from src.models.quizzes.quiz_replay import (
     ReplayUpdateProxy,
@@ -83,7 +84,8 @@ class QuizCommands:
         for event in QUIZ_EVENTS:
             self.event_manager.add_event("quiz", event)
 
-        bot_state.init_quiz_map(self.users_df)
+    def _quiz_selector(self, user_id: int) -> QuizHistorySelector:
+        return QuizHistorySelector(self.db, user_id)
 
     async def _remove_tip_button(self, context: ContextTypes.DEFAULT_TYPE, cached_quiz: dict):
         await quiz_helpers.remove_tip_button(context, cached_quiz)
@@ -173,11 +175,7 @@ class QuizCommands:
             await core_utils.send_message(update, context, MessageType.TEXT, message)
             return
 
-        random_quiz_id = self.bot_state.get_random_quiz_id(filtered_quiz_df, update.effective_user.id)
-        if random_quiz_id == -1:
-            message = "There are questions in the database with these parameters, but you have already answered them."
-            await core_utils.send_message(update, context, MessageType.TEXT, message)
-            return
+        random_quiz_id = self._quiz_selector(user_id).pick_item("quiz", filtered_quiz_df["quiz_id"].tolist(), str)
 
         random_quiz = filtered_quiz_df[filtered_quiz_df["quiz_id"] == random_quiz_id].iloc[0]
         buttons = []
@@ -337,7 +335,7 @@ class QuizCommands:
         filtered_df = filtered_df[(filtered_df.index >= start_idx) & (filtered_df.index < end_idx)]
 
         map_quiz = MapQuiz()
-        image_path, person = map_quiz.guess_random_person_on_map(filtered_df)
+        image_path, person = map_quiz.guess_random_person_on_map(filtered_df, selector=self._quiz_selector(user_id))
 
         category_specified = "category" in command_args.named_args
         caption = map_quiz.build_quiz_prompt_text(person, chosen_diff, MAP_QUIZ_TIMEOUT_SECONDS, category_specified)
@@ -526,11 +524,19 @@ class QuizCommands:
                 await core_utils.send_message(update, context, MessageType.TEXT, message)
                 return
             filtered_countries = countries_df[countries_df["difficulty"] == difficulty]
-            country = self.assets.countries.pop_random_country(filtered_df=filtered_countries)
+            country = self.assets.countries.pop_random_country(
+                filtered_df=filtered_countries,
+                selector=self._quiz_selector(user_id),
+                quiz_type=quiz_class.QUIZ_TYPE,
+            )
             chosen_diff = difficulty
         else:
             filter_df = countries_df if continent_specified else None
-            country = self.assets.countries.pop_random_country(filtered_df=filter_df)
+            country = self.assets.countries.pop_random_country(
+                filtered_df=filter_df,
+                selector=self._quiz_selector(user_id),
+                quiz_type=quiz_class.QUIZ_TYPE,
+            )
             chosen_diff = country["difficulty"]
 
         quiz_instance = quiz_class()
@@ -970,7 +976,12 @@ class QuizCommands:
 
         self._set_quiz_replay_args(user_id, top_countries_quiz.QUIZ_TYPE, context.args)
 
-        game = TopCountriesGame.create(self.assets.countries.df, metric=metric, language=language)
+        game = TopCountriesGame.create(
+            self.assets.countries.df,
+            metric=metric,
+            language=language,
+            selector=self._quiz_selector(user_id),
+        )
         sent = await update.message.reply_text(
             text=stats_utils.escape_special_characters(game.render()),
             parse_mode=telegram.constants.ParseMode.MARKDOWN_V2,
@@ -1067,6 +1078,7 @@ class QuizCommands:
             district_raw=district_raw,
             letter_raw=command_args.named_args.get("letter"),
             scope_raw=command_args.named_args.get("scope"),
+            selector=self._quiz_selector(user_id),
         )
         if error:
             await core_utils.send_message(update, context, MessageType.TEXT, error)
@@ -1219,17 +1231,13 @@ class QuizCommands:
             return
 
         # ── Sample mystery city ───────────────────────────────────────────────
-        recent_ids = getattr(self.bot_state, "recent_mystery_city_ids", None)
-        exclude_ids = set(recent_ids) if recent_ids else None
         mystery, chosen_diff = cities.sample_mystery_city(
             difficulty=difficulty_filter,
             continent=continent,
             country_iso2=country_iso2,
             district=district,
-            exclude_ids=exclude_ids,
+            selector=self._quiz_selector(user_id),
         )
-        if recent_ids is not None and "id" in mystery:
-            recent_ids.append(mystery["id"])
 
         # ── Select hint cities ────────────────────────────────────────────────
         hint_pool = cities.get_hint_pool(
@@ -1696,6 +1704,7 @@ class QuizCommands:
             dataset=target_dataset,
             length=target_length,
             assets=self.assets,
+            selector=self._quiz_selector(user_id),
         )
         game = WordleGame(
             target_word=target_word,

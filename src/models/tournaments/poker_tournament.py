@@ -1,7 +1,6 @@
 import random
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
@@ -19,11 +18,9 @@ from src.config.constants import (
 )
 from src.config.enums import PokerAction, PokerHandRank, PokerStreet, TournamentState, TournamentType
 from src.core.credit_amount import CreditAmount
+from src.models.core.bot_state import BotState
 from src.models.games.poker_hand import Card, EvaluatedHand, create_shuffled_deck, evaluate_best_hand
 from src.models.tournaments.base_tournament import BaseTournament, TournamentPlayer
-
-if TYPE_CHECKING:
-    from src.models.core.bot_state import BotState
 
 
 @dataclass
@@ -79,7 +76,7 @@ class PokerTournament(BaseTournament):
         rng: random.Random | None = None,
         auto_runout: bool = True,
         auto_bot_turns: bool = True,
-        bot_state: "BotState | None" = None,
+        bot_state: BotState | None = None,
     ):
         self._rng = rng
         self.auto_runout = auto_runout

@@ -168,3 +168,18 @@ CREATE TABLE IF NOT EXISTS credits (
 CREATE TABLE IF NOT EXISTS updated_message_ids (
     message_id INTEGER PRIMARY KEY
 );
+
+-- ---------------------------------------------------------
+-- 10. Quiz History (per-user non-repeating shuffle bag)
+-- ---------------------------------------------------------
+CREATE TABLE IF NOT EXISTS quiz_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    quiz_type TEXT NOT NULL,
+    item_key TEXT NOT NULL,
+    seen_at TEXT NOT NULL,
+    UNIQUE(user_id, quiz_type, item_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_quiz_history_user_quiz
+    ON quiz_history(user_id, quiz_type);

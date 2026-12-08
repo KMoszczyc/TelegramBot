@@ -6,6 +6,7 @@ import unicodedata
 import pandas as pd
 
 from src.config.paths import CITIES_PARQUET_PATH
+from src.models.quizzes.quiz_history import QuizHistorySelector
 
 log = logging.getLogger(__name__)
 
@@ -249,6 +250,7 @@ class Cities:
         country_iso2: str | None = None,
         district: str | None = None,
         exclude_ids: set[int] | None = None,
+        selector: QuizHistorySelector | None = None,
     ) -> tuple[dict, str]:
         """
         Sample a mystery city and determine the chosen difficulty.
@@ -264,6 +266,15 @@ class Cities:
         diff_weights = {"easy": 0.10, "medium": 0.25, "hard": 0.35, "very_hard": 0.20, "crazy": 0.10}
 
         def pick_from(candidate_pool: pd.DataFrame) -> dict:
+            if selector is not None:
+                if candidate_pool.empty:
+                    raise ValueError("No cities match the specified filters.")
+                rows = candidate_pool.to_dict("records")
+                return selector.pick_item(
+                    "city",
+                    rows,
+                    lambda r: str(r.get("id", f"{r.get('city', '')}:{r.get('iso2', '')}")),
+                )
             if exclude_ids and "id" in candidate_pool.columns:
                 unseen = candidate_pool[~candidate_pool["id"].isin(exclude_ids)]
                 if not unseen.empty:

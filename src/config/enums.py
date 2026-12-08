@@ -182,6 +182,7 @@ class Table(Enum):
     REACTIONS = "reactions"
     CREDITS = "credits"
     UPDATED_MESSAGE_IDS = "updated_message_ids"
+    QUIZ_HISTORY = "quiz_history"
 
 
 class DBSaveMode(Enum):

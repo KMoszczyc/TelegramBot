@@ -94,7 +94,7 @@ def assets(users_df):
             df = df[df["difficulty"] == difficulty.lower()]
         return df
 
-    def mock_pop_random_country(filtered_df=None):
+    def mock_pop_random_country(filtered_df=None, **_kwargs):
         df = filtered_df if filtered_df is not None else countries_df
         return df.sample(n=1).iloc[0].to_dict()
 

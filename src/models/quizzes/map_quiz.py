@@ -11,6 +11,7 @@ from src.config.paths import MAP_QUIZ_IMAGES_DIR_PATH, TEMP_DIR
 from src.core import utils as core_utils
 from src.core.credit_amount import CreditAmount
 from src.models.quizzes.base_guess_quiz import BaseGuessQuiz
+from src.models.quizzes.quiz_history import QuizHistorySelector
 
 _FEATURE_RESOLUTION = "50m"
 _LAND_COLOR = "#d3d0cb"
@@ -215,8 +216,22 @@ class MapQuiz(BaseGuessQuiz):
         fallback_path = self.generate_image(locations)
         return fallback_path
 
-    def guess_random_person_on_map(self, people_trivia_df):
-        person = people_trivia_df.sample(n=1).iloc[0]
+    def guess_random_person_on_map(
+        self,
+        people_trivia_df: pd.DataFrame,
+        selector: QuizHistorySelector | None = None,
+    ):
+        """Sample a person row from *people_trivia_df*, avoiding repeats when *selector* is given."""
+        if selector is not None:
+            rows = people_trivia_df.to_dict("records")
+            person_dict = selector.pick_item(
+                self.QUIZ_TYPE,
+                rows,
+                lambda p: MapQuiz.get_image_filename_for_person(p).removesuffix(".jpg"),
+            )
+            person = pd.Series(person_dict)
+        else:
+            person = people_trivia_df.sample(n=1).iloc[0]
         image_path = self.get_image_path(person)
         return image_path, person
 

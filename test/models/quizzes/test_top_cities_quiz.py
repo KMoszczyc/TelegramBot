@@ -1034,3 +1034,82 @@ def test_render_slot_formatting_combinations(tip_letters_count, country_revealed
         game.country_revealed.add(0)
 
     assert game._render_slot(0) == expected
+
+
+def test_pick_pool_cycles_region_world_with_continents(tmp_path, monkeypatch):
+    from src.models.db.db import DB
+    from src.models.quizzes.quiz_history import QuizHistorySelector
+
+    monkeypatch.setattr("src.models.db.db.DB_PATH", tmp_path / "top_cities_hist.db")
+    db = DB()
+    df = make_city_df()
+    all_pools = tcq.get_eligible_pools(df)
+    expected_region_keys = {p.history_key for p in all_pools if p.kind in (PoolKind.WORLD, PoolKind.CONTINENT)}
+    rng = random.Random(99)
+    selector = QuizHistorySelector(db, user_id=12, rng=rng)
+
+    region_picks = []
+    for _ in range(120):
+        pool = tcq.pick_pool(df, rng=rng, selector=selector)
+        if pool.kind in (PoolKind.WORLD, PoolKind.CONTINENT):
+            region_picks.append(pool.history_key)
+        if len(region_picks) == len(expected_region_keys):
+            break
+
+    assert len(region_picks) == len(expected_region_keys)
+    assert set(region_picks) == expected_region_keys
+
+
+def test_pick_country_pool_cycles_country_with_districts(tmp_path, monkeypatch, mock_cities_model):
+    from src.models.db.db import DB
+    from src.models.quizzes.quiz_history import QuizHistorySelector
+
+    monkeypatch.setattr("src.models.db.db.DB_PATH", tmp_path / "top_cities_country_hist.db")
+    db = DB()
+    pools_by_kind = tcq.get_eligible_pools_for_country(mock_cities_model, "PL", "Poland", is_poland=True)
+    expected_area_keys = {p.history_key for p in pools_by_kind[PoolKind.COUNTRY] + pools_by_kind[PoolKind.DISTRICT]}
+    rng = random.Random(7)
+    selector = QuizHistorySelector(db, user_id=13, rng=rng)
+
+    area_picks = []
+    for _ in range(100):
+        pool = tcq.pick_country_pool(mock_cities_model, "PL", "Poland", is_poland=True, rng=rng, selector=selector)
+        if pool is not None and pool.kind in (PoolKind.COUNTRY, PoolKind.DISTRICT):
+            area_picks.append(pool.history_key)
+        if len(area_picks) == len(expected_area_keys):
+            break
+
+    assert len(area_picks) == len(expected_area_keys)
+    assert set(area_picks) == expected_area_keys
+
+
+def test_resolve_top_cities_pool_cycles_bare_district_and_marks_pinned(tmp_path, monkeypatch, mock_cities_model):
+    from src.models.db.db import DB
+    from src.models.quizzes.quiz_history import QuizHistorySelector
+
+    monkeypatch.setattr("src.models.db.db.DB_PATH", tmp_path / "resolve_hist.db")
+    db = DB()
+    rng = random.Random(5)
+    selector = QuizHistorySelector(db, user_id=21, rng=rng)
+
+    # Bare --district cycles through both eligible PL districts in mock_cities_model without repeat
+    picked_districts = []
+    for _ in range(2):
+        pool, err = tcq.resolve_top_cities_pool(mock_cities_model, district_raw="", rng=rng, selector=selector)
+        assert err is None
+        assert pool is not None
+        assert pool.kind == PoolKind.DISTRICT
+        picked_districts.append(pool.target)
+    assert set(picked_districts) == {"Małopolskie", "Podkarpackie"}
+
+    # Resetting after exhaustion does not immediately repeat the last district
+    third_pool, err = tcq.resolve_top_cities_pool(mock_cities_model, district_raw="", rng=rng, selector=selector)
+    assert err is None
+    assert third_pool is not None
+    assert third_pool.target != picked_districts[-1]
+
+    # Pinned pool (--continent Europa) records itself in history
+    pinned, err = tcq.resolve_top_cities_pool(mock_cities_model, continent_raw="Europe", rng=rng, selector=selector)
+    assert err is None
+    assert pinned is not None
+    assert pinned.history_key in db.get_quiz_history_order(21, "topcities")

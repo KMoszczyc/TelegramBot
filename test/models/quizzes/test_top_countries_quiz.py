@@ -338,7 +338,10 @@ def test_format_result_line(game, guessed, strikes, timed_out, total, expected_p
 def test_tip_label_shows_reward_after_next_tip(game):
     for entry in game.entries[:5]:
         game.submit_guess(entry.name)
-    assert game.build_tip_label() == f"💡 Tip 1/{game.max_tips} (reward → {CreditAmount.format_credit_amount(tcq.calculate_reward(10, 5, 1, 0))})"
+    assert (
+        game.build_tip_label()
+        == f"💡 Tip 1/{game.max_tips} (reward → {CreditAmount.format_credit_amount(tcq.calculate_reward(10, 5, 1, 0))})"
+    )
 
 
 def test_keyboard_has_tip_button_until_tips_run_out(game):
@@ -495,3 +498,33 @@ def test_submit_guesses_stops_on_completion():
     assert game.is_over
     assert game.status == GameStatus.WON
     assert game.strikes == 0
+
+
+def test_pick_pool_and_metric_cycles_and_avoids_back_to_back_same_pool(tmp_path, monkeypatch):
+    from src.models.db.db import DB
+    from src.models.quizzes.quiz_history import QuizHistorySelector
+
+    monkeypatch.setattr("src.models.db.db.DB_PATH", tmp_path / "top_countries_hist.db")
+    db = DB()
+    df = pd.concat([make_df(12, "Europa"), make_df(12, "Azja")], ignore_index=True)
+    rng = random.Random(3)
+    selector = QuizHistorySelector(db, user_id=55, rng=rng)
+
+    continent_picks: list[tuple[str, Metric]] = []
+    for _ in range(40):
+        pool, metric = tcq.pick_pool_and_metric(df, language=tcq.Language.EN, rng=rng, selector=selector)
+        if pool.kind == PoolKind.CONTINENT:
+            if continent_picks and len(continent_picks) < 4:
+                # Must not repeat the exact same continent back-to-back while the other continent is unseen
+                assert pool.target != continent_picks[-1][0]
+            continent_picks.append((pool.target, metric))
+        if len(continent_picks) == 4:
+            break
+
+    assert len(continent_picks) == 4
+    assert set(continent_picks) == {
+        ("Europa", Metric.POPULATION),
+        ("Europa", Metric.AREA),
+        ("Azja", Metric.POPULATION),
+        ("Azja", Metric.AREA),
+    }

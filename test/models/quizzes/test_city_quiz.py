@@ -623,21 +623,28 @@ def test_cities_sample_mystery_city_exclude_ids_fallback_when_all_excluded():
     assert mystery["iso2"] == "PL"
 
 
-def test_bot_state_recent_mystery_city_ids_maxlen():
-    from collections import deque
-    from unittest.mock import MagicMock
+def test_cities_sample_mystery_city_uses_quiz_history_selector(tmp_path, monkeypatch):
+    from src.models.db.db import DB
+    from src.models.quizzes.quiz_history import QuizHistorySelector
 
-    from src.models.core.bot_state import BotState
+    monkeypatch.setattr("src.models.db.db.DB_PATH", tmp_path / "city_hist.db")
+    db = DB()
+    cities = Cities(min_population=0)
+    pl_easy = cities.get_cities(country_iso2="PL", difficulty="easy")
+    expected_ids = set(pl_easy["id"].tolist())
+    selector = QuizHistorySelector(db, user_id=77)
 
-    bs = BotState(MagicMock(), MagicMock())
-    assert isinstance(bs.recent_mystery_city_ids, deque)
-    assert bs.recent_mystery_city_ids.maxlen == 25
+    picked_ids = []
+    for _ in range(len(expected_ids)):
+        mystery, _ = cities.sample_mystery_city(country_iso2="PL", difficulty="easy", selector=selector)
+        picked_ids.append(mystery["id"])
 
-    for i in range(35):
-        bs.recent_mystery_city_ids.append(i)
+    assert set(picked_ids) == expected_ids
 
-    assert len(bs.recent_mystery_city_ids) == 25
-    assert list(bs.recent_mystery_city_ids) == list(range(10, 35))
+    # Next draw after exhaustion resets the PL/easy subset without immediately repeating the last city
+    next_mystery, _ = cities.sample_mystery_city(country_iso2="PL", difficulty="easy", selector=selector)
+    if len(expected_ids) >= 2:
+        assert next_mystery["id"] != picked_ids[-1]
 
 
 def test_real_cities_parquet_poland_difficulty_calibration():

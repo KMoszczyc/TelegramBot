@@ -1,6 +1,7 @@
 import json
 import logging
 import sqlite3
+from collections.abc import Sequence
 
 import pandas as pd
 
@@ -378,6 +379,59 @@ class DB:
                 "INSERT OR IGNORE INTO updated_message_ids (message_id) VALUES (?)",
                 ((int(mid),) for _, _, mid in results),
             )
+            self.conn.execute("COMMIT")
+        except Exception:
+            if self.conn.in_transaction:
+                self.conn.execute("ROLLBACK")
+            raise
+
+    def get_quiz_history_order(self, user_id: int, quiz_type: str) -> dict[str, int]:
+        """Return a mapping of seen item_key -> sequence id for a user and quiz type."""
+        rows = self.conn.execute(
+            "SELECT item_key, id FROM quiz_history WHERE user_id = ? AND quiz_type = ?",
+            (int(user_id), str(quiz_type)),
+        ).fetchall()
+        return {str(row[0]): int(row[1]) for row in rows}
+
+    def record_quiz_history_item(self, user_id: int, quiz_type: str, item_key: str, seen_at: str) -> None:
+        """Record an item as most recently seen for a user and quiz type."""
+        uid = int(user_id)
+        qtype = str(quiz_type)
+        key = str(item_key)
+        self.conn.execute("BEGIN")
+        try:
+            self.conn.execute(
+                "DELETE FROM quiz_history WHERE user_id = ? AND quiz_type = ? AND item_key = ?",
+                (uid, qtype, key),
+            )
+            self.conn.execute(
+                "INSERT INTO quiz_history (user_id, quiz_type, item_key, seen_at) VALUES (?, ?, ?, ?)",
+                (uid, qtype, key, str(seen_at)),
+            )
+            self.conn.execute("COMMIT")
+        except Exception:
+            if self.conn.in_transaction:
+                self.conn.execute("ROLLBACK")
+            raise
+
+    def reset_quiz_history_subset(self, user_id: int, quiz_type: str, item_keys: Sequence[str]) -> None:
+        """Delete only the specified item keys from a user's history for a quiz type."""
+        keys = [str(k) for k in item_keys]
+        if not keys:
+            return
+
+        uid = int(user_id)
+        qtype = str(quiz_type)
+        chunk_size = 500
+        self.conn.execute("BEGIN")
+        try:
+            for i in range(0, len(keys), chunk_size):
+                chunk = keys[i : i + chunk_size]
+                placeholders = ",".join("?" for _ in chunk)
+                self.conn.execute(
+                    f"DELETE FROM quiz_history WHERE user_id = ? AND quiz_type = ? AND item_key IN ({placeholders})",
+                    [uid, qtype, *chunk],
+                )
             self.conn.execute("COMMIT")
         except Exception:
             if self.conn.in_transaction:

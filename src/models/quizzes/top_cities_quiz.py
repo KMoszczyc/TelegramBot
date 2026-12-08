@@ -1,13 +1,9 @@
 """Top Cities Quiz: guess top N cities by population for World, Continent, Country, or Letter."""
 
-from __future__ import annotations
-
 import random
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from src.models.data.cities import Cities
+from typing import Self
 
 import pandas as pd
 
@@ -20,6 +16,7 @@ from src.config.constants import (
     TOP_CITIES_TIP_CALLBACK_PREFIX,
     TOP_CITIES_TIP_MULTIPLIER,
 )
+from src.models.data.cities import Cities
 from src.models.quizzes.base_top_list_quiz import (
     EMPTY_STRIKE_ICON,
     MAX_LAST_GUESS_LENGTH,
@@ -37,6 +34,7 @@ from src.models.quizzes.base_top_list_quiz import (
     render_strikes,
     sanitize_guess,
 )
+from src.models.quizzes.quiz_history import QuizHistorySelector
 from src.models.quizzes.quiz_matcher import normalize_text, phrase_similarity
 
 # Re-exports for backward compatibility
@@ -201,20 +199,38 @@ def get_eligible_pools(df: pd.DataFrame) -> list[Pool]:
     return pools
 
 
-def pick_pool(df: pd.DataFrame, rng: random.Random | None = None) -> Pool:
-    """Pick one eligible pool balancing fairly between World, Continent, Country, and Letter."""
+def _pick_from_pool_list(
+    pools: Sequence[Pool],
+    rng: random.Random,
+    selector: QuizHistorySelector | None = None,
+) -> Pool:
+    """Pick one pool from *pools*, avoiding repeats when *selector* is given."""
+    if selector is not None:
+        return selector.pick_item(QUIZ_TYPE, pools, lambda p: p.history_key, rng=rng)
+    return rng.choice(pools)
+
+
+def pick_pool(
+    df: pd.DataFrame,
+    rng: random.Random | None = None,
+    selector: QuizHistorySelector | None = None,
+) -> Pool:
+    """Pick an eligible pool, grouping World+Continents and balancing Region, Country, and Letter."""
     r = rng or random
     all_pools = get_eligible_pools(df)
-    by_kind: dict[PoolKind, list[Pool]] = {}
-    for p in all_pools:
-        by_kind.setdefault(p.kind, []).append(p)
+    region_pools = [p for p in all_pools if p.kind in (PoolKind.WORLD, PoolKind.CONTINENT)]
+    country_pools = [p for p in all_pools if p.kind == PoolKind.COUNTRY]
+    letter_pools = [p for p in all_pools if p.kind == PoolKind.LETTER]
 
-    available_kinds = [k for k, pool_list in by_kind.items() if pool_list]
-    if not available_kinds:
-        return Pool(PoolKind.WORLD, "World", 10)
+    groups = [group for group in (region_pools, country_pools, letter_pools) if group]
+    if not groups:
+        fallback = Pool(PoolKind.WORLD, "World", 10)
+        if selector is not None:
+            selector.mark_seen(QUIZ_TYPE, fallback.history_key)
+        return fallback
 
-    chosen_kind = r.choice(available_kinds)
-    return r.choice(by_kind[chosen_kind])
+    chosen_group = r.choice(groups)
+    return _pick_from_pool_list(chosen_group, r, selector)
 
 
 def get_pool_df(df: pd.DataFrame, pool: Pool) -> pd.DataFrame:
@@ -256,6 +272,8 @@ def pick_random_letter(
     df: pd.DataFrame,
     is_poland: bool = False,
     rng: random.Random | None = None,
+    selector: QuizHistorySelector | None = None,
+    key_fn: Callable[[str], str] | None = None,
 ) -> str | None:
     """Pick a random starting letter that has at least 3 qualifying cities in `df`."""
     r = rng or random
@@ -274,6 +292,13 @@ def pick_random_letter(
 
     if not eligible_letters:
         return None
+    if selector is not None:
+        return selector.pick_item(
+            QUIZ_TYPE,
+            eligible_letters,
+            key_fn or (lambda letter: Pool(PoolKind.LETTER, letter, 0).history_key),
+            rng=r,
+        )
     return r.choice(eligible_letters)
 
 
@@ -329,8 +354,9 @@ def pick_country_pool(
     is_poland: bool = False,
     rng: random.Random | None = None,
     scope: str | None = None,
+    selector: QuizHistorySelector | None = None,
 ) -> Pool | None:
-    """Pick an eligible pool for a country, fairly balancing across Country, District, and Letter kinds."""
+    """Pick an eligible pool for a country, balancing Country+Districts against Country-Letters."""
     r = rng or random
     pools_by_kind = get_eligible_pools_for_country(cities, country_iso2, country_name, is_poland=is_poland)
 
@@ -338,21 +364,42 @@ def pick_country_pool(
         scope_clean = scope.strip().lower()
         if scope_clean in ("country", "countries"):
             candidates = pools_by_kind.get(PoolKind.COUNTRY, [])
-            return r.choice(candidates) if candidates else None
+            return _pick_from_pool_list(candidates, r, selector) if candidates else None
         if scope_clean in ("district", "districts"):
             candidates = pools_by_kind.get(PoolKind.DISTRICT, [])
-            return r.choice(candidates) if candidates else None
+            return _pick_from_pool_list(candidates, r, selector) if candidates else None
         if scope_clean in ("letter", "letters"):
             candidates = pools_by_kind.get(PoolKind.CUSTOM, [])
-            return r.choice(candidates) if candidates else None
+            return _pick_from_pool_list(candidates, r, selector) if candidates else None
         return None
 
-    available_kinds = [k for k, pool_list in pools_by_kind.items() if pool_list]
-    if not available_kinds:
+    area_pools = pools_by_kind.get(PoolKind.COUNTRY, []) + pools_by_kind.get(PoolKind.DISTRICT, [])
+    letter_pools = pools_by_kind.get(PoolKind.CUSTOM, [])
+    groups = [group for group in (area_pools, letter_pools) if group]
+    if not groups:
         return None
 
-    chosen_kind = r.choice(available_kinds)
-    return r.choice(pools_by_kind[chosen_kind])
+    chosen_group = r.choice(groups)
+    return _pick_from_pool_list(chosen_group, r, selector)
+
+
+def _letter_pool_history_key(
+    letter: str,
+    district: str | None = None,
+    country_name: str | None = None,
+    continent: str | None = None,
+) -> str:
+    """Build the canonical history key for a starting-letter pool within an optional scope."""
+    if district:
+        extra = (("district", district), ("letter", letter), ("country", country_name or ""))
+        return Pool(PoolKind.CUSTOM, f"{district} ({letter})", 0, extra).history_key
+    if country_name:
+        extra = (("country", country_name), ("letter", letter))
+        return Pool(PoolKind.CUSTOM, f"{country_name} ({letter})", 0, extra).history_key
+    if continent:
+        extra = (("continent", continent), ("letter", letter))
+        return Pool(PoolKind.CUSTOM, f"{continent} ({letter})", 0, extra).history_key
+    return Pool(PoolKind.LETTER, letter, 0).history_key
 
 
 def resolve_top_cities_pool(
@@ -363,6 +410,7 @@ def resolve_top_cities_pool(
     letter_raw: str | None = None,
     scope_raw: str | None = None,
     rng: random.Random | None = None,
+    selector: QuizHistorySelector | None = None,
 ) -> tuple[Pool | None, str | None]:
     """Resolve CLI arguments into an eligible top cities Pool or an error string."""
     r = rng or random
@@ -385,6 +433,7 @@ def resolve_top_cities_pool(
         country_iso2, resolved_country_name = resolved
 
     resolved_district = None
+    bare_district_picked = False
     if district_raw is not None:
         if district_raw.strip():
             clean_district = district_raw.strip()
@@ -406,7 +455,20 @@ def resolve_top_cities_pool(
             available_districts = cities.get_districts_for_country(country_iso2)
             if not available_districts:
                 return None, f"No districts found for country '{resolved_country_name or country_iso2}'."
+            is_pl_bare = country_iso2.upper() == "PL"
+            if letter_raw is None:
+                eligible_dist_pools: list[Pool] = []
+                for dist_name in available_districts:
+                    extra_tuples = (("country", resolved_country_name),) if resolved_country_name else ()
+                    draft = Pool(PoolKind.DISTRICT, dist_name, 0, extra_tuples)
+                    size = get_list_size(get_pool_df(cities.df, draft), is_poland=is_pl_bare)
+                    if size is not None:
+                        eligible_dist_pools.append(Pool(PoolKind.DISTRICT, dist_name, size, extra_tuples))
+                if not eligible_dist_pools:
+                    return None, f"Not enough qualifying cities found for districts in {resolved_country_name or country_iso2}."
+                return _pick_from_pool_list(eligible_dist_pools, r, selector), None
             resolved_district = r.choice(available_districts)
+            bare_district_picked = True
 
     is_poland = bool(
         (country_iso2 and country_iso2.upper() == "PL") or (resolved_country_name and resolved_country_name.lower() in ("poland", "polska"))
@@ -428,6 +490,7 @@ def resolve_top_cities_pool(
             return None, "Invalid --scope value. Available: world, continent, country, district, letter"
 
     clean_letter = None
+    letter_recorded = False
     if letter_raw is not None:
         if letter_raw.strip():
             clean_letter = letter_raw.strip().upper()
@@ -446,10 +509,17 @@ def resolve_top_cities_pool(
             elif resolved_continent:
                 candidate_df = candidate_df[candidate_df["continent"].str.lower() == resolved_continent.lower()]
 
-            clean_letter = pick_random_letter(candidate_df, is_poland=is_poland, rng=r)
+            clean_letter = pick_random_letter(
+                candidate_df,
+                is_poland=is_poland,
+                rng=r,
+                selector=selector,
+                key_fn=lambda lt: _letter_pool_history_key(lt, resolved_district, resolved_country_name, resolved_continent),
+            )
             if clean_letter is None:
                 scope_name = resolved_district or resolved_country_name or resolved_continent or "the World"
                 return None, f"Not enough qualifying cities found for {scope_name}."
+            letter_recorded = selector is not None
 
     if resolved_district and clean_letter:
         target = f"{resolved_district} ({clean_letter})"
@@ -457,12 +527,15 @@ def resolve_top_cities_pool(
             PoolKind.CUSTOM,
             target,
             0,
-            (("district", resolved_district), ("letter", clean_letter), ("country", resolved_country_name)),
+            (("district", resolved_district), ("letter", clean_letter), ("country", resolved_country_name or "")),
         )
         size = get_list_size(get_pool_df(cities.df, draft), is_poland=is_poland)
         if size is None:
             return None, f"Not enough qualifying cities found for {resolved_district} starting with '{clean_letter}'."
-        return Pool(PoolKind.CUSTOM, target, size, draft.extra), None
+        pool = Pool(PoolKind.CUSTOM, target, size, draft.extra)
+        if selector is not None and not letter_recorded:
+            selector.mark_seen(QUIZ_TYPE, pool.history_key)
+        return pool, None
 
     if resolved_district:
         extra_tuples = (("country", resolved_country_name),) if resolved_country_name else ()
@@ -470,7 +543,10 @@ def resolve_top_cities_pool(
         size = get_list_size(get_pool_df(cities.df, draft), is_poland=is_poland)
         if size is None:
             return None, f"Not enough qualifying cities found for {resolved_district}."
-        return Pool(PoolKind.DISTRICT, resolved_district, size, draft.extra), None
+        pool = Pool(PoolKind.DISTRICT, resolved_district, size, draft.extra)
+        if selector is not None and not bare_district_picked:
+            selector.mark_seen(QUIZ_TYPE, pool.history_key)
+        return pool, None
 
     if resolved_country_name and clean_letter:
         target = f"{resolved_country_name} ({clean_letter})"
@@ -483,7 +559,10 @@ def resolve_top_cities_pool(
         size = get_list_size(get_pool_df(cities.df, draft), is_poland=is_poland)
         if size is None:
             return None, f"Not enough qualifying cities found for {resolved_country_name} starting with '{clean_letter}'."
-        return Pool(PoolKind.CUSTOM, target, size, draft.extra), None
+        pool = Pool(PoolKind.CUSTOM, target, size, draft.extra)
+        if selector is not None and not letter_recorded:
+            selector.mark_seen(QUIZ_TYPE, pool.history_key)
+        return pool, None
 
     if resolved_continent and clean_letter:
         target = f"{resolved_continent} ({clean_letter})"
@@ -496,14 +575,20 @@ def resolve_top_cities_pool(
         size = get_list_size(get_pool_df(cities.df, draft), is_poland=False)
         if size is None:
             return None, f"Not enough qualifying cities found for {resolved_continent} starting with '{clean_letter}'."
-        return Pool(PoolKind.CUSTOM, target, size, draft.extra), None
+        pool = Pool(PoolKind.CUSTOM, target, size, draft.extra)
+        if selector is not None and not letter_recorded:
+            selector.mark_seen(QUIZ_TYPE, pool.history_key)
+        return pool, None
 
     if resolved_continent:
         draft = Pool(PoolKind.CONTINENT, resolved_continent, 0)
         size = get_list_size(get_pool_df(cities.df, draft), is_poland=False)
         if size is None:
             return None, f"Not enough qualifying cities found for {resolved_continent}."
-        return Pool(PoolKind.CONTINENT, resolved_continent, size), None
+        pool = Pool(PoolKind.CONTINENT, resolved_continent, size)
+        if selector is not None:
+            selector.mark_seen(QUIZ_TYPE, pool.history_key)
+        return pool, None
 
     if resolved_country_name:
         pool = pick_country_pool(
@@ -513,6 +598,7 @@ def resolve_top_cities_pool(
             is_poland=is_poland,
             rng=r,
             scope=scope_raw,
+            selector=selector,
         )
         if not pool:
             if scope_raw:
@@ -525,7 +611,10 @@ def resolve_top_cities_pool(
         size = get_list_size(get_pool_df(cities.df, draft), is_poland=False)
         if size is None:
             return None, f"Not enough qualifying cities found starting with '{clean_letter}'."
-        return Pool(PoolKind.LETTER, clean_letter, size), None
+        pool = Pool(PoolKind.LETTER, clean_letter, size)
+        if selector is not None and not letter_recorded:
+            selector.mark_seen(QUIZ_TYPE, pool.history_key)
+        return pool, None
 
     if scope_raw:
         scope_val = scope_raw.strip().lower()
@@ -533,28 +622,31 @@ def resolve_top_cities_pool(
         pool = None
         if scope_val == "world":
             pool = next((p for p in eligible if p.kind == PoolKind.WORLD), None)
+            if pool and selector is not None:
+                selector.mark_seen(QUIZ_TYPE, pool.history_key)
         elif scope_val in ("continent", "continents"):
             cont_pools = [p for p in eligible if p.kind == PoolKind.CONTINENT]
-            pool = r.choice(cont_pools) if cont_pools else None
+            pool = _pick_from_pool_list(cont_pools, r, selector) if cont_pools else None
         elif scope_val in ("country", "countries"):
             c_pools = [p for p in eligible if p.kind == PoolKind.COUNTRY]
-            pool = r.choice(c_pools) if c_pools else None
+            pool = _pick_from_pool_list(c_pools, r, selector) if c_pools else None
         elif scope_val in ("district", "districts"):
             available_districts = cities.get_districts_for_country("PL")
-            if available_districts:
-                picked_district = r.choice(available_districts)
-                draft = Pool(PoolKind.DISTRICT, picked_district, 0, (("country", "Poland"),))
+            dist_pools: list[Pool] = []
+            for dist_name in available_districts:
+                draft = Pool(PoolKind.DISTRICT, dist_name, 0, (("country", "Poland"),))
                 size = get_list_size(get_pool_df(cities.df, draft), is_poland=True)
                 if size is not None:
-                    pool = Pool(PoolKind.DISTRICT, picked_district, size, draft.extra)
+                    dist_pools.append(Pool(PoolKind.DISTRICT, dist_name, size, draft.extra))
+            pool = _pick_from_pool_list(dist_pools, r, selector) if dist_pools else None
         elif scope_val in ("letter", "letters"):
             let_pools = [p for p in eligible if p.kind == PoolKind.LETTER]
-            pool = r.choice(let_pools) if let_pools else None
+            pool = _pick_from_pool_list(let_pools, r, selector) if let_pools else None
         if not pool:
             return None, f"No qualifying cities found for scope '{scope_raw}'."
         return pool, None
 
-    pool = pick_pool(cities.df, rng=r)
+    pool = pick_pool(cities.df, rng=r, selector=selector)
     return pool, None
 
 
@@ -667,9 +759,10 @@ class TopCitiesGame(BaseTopListGame):
         df: pd.DataFrame,
         pool: Pool | None = None,
         rng: random.Random | None = None,
-    ) -> TopCitiesGame:
+        selector: QuizHistorySelector | None = None,
+    ) -> Self:
         """Create a new game from dataframe with a selected or random pool."""
-        chosen_pool = pool or pick_pool(df, rng)
+        chosen_pool = pool or pick_pool(df, rng, selector=selector)
         pool_df = get_pool_df(df, chosen_pool)
         size = chosen_pool.size
 

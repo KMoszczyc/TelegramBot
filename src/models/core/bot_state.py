@@ -1,10 +1,6 @@
-from __future__ import annotations
-
 import datetime
 import logging
-import random
-from collections import OrderedDict, defaultdict, deque
-from typing import TYPE_CHECKING
+from collections import OrderedDict, defaultdict
 from zoneinfo import ZoneInfo
 
 from src.config.constants import (
@@ -17,9 +13,11 @@ from src.config.constants import (
     TIMEZONE,
 )
 from src.config.enums import HolyTextType
-
-if TYPE_CHECKING:
-    from src.models.data.recap import RecapSession
+from src.models.data.recap import RecapSession
+from src.models.quizzes.capital_quiz import CapitalQuiz
+from src.models.quizzes.city_quiz import CityQuiz
+from src.models.quizzes.flag_quiz import FlagQuiz
+from src.models.quizzes.map_quiz import MapQuiz
 
 log = logging.getLogger(__name__)
 
@@ -42,29 +40,10 @@ class BotState:
         self.top_cities_quiz_cache = {}
         self.city_quiz_cache = {}
         self.wordle_cache = {}
-        self.recent_mystery_city_ids = deque(maxlen=25)
-        self.available_quiz_id_map = {}
         self.quiz_replay_cache = defaultdict(dict)
         self.recap_cache: OrderedDict[str, RecapSession] = OrderedDict()
 
         self.run_schedules(job_queue)
-
-    def init_quiz_map(self, users_df):
-        for user_id in users_df.index:
-            self.available_quiz_id_map[user_id] = self.assets.quiz_df["quiz_id"].tolist()
-
-    def get_random_quiz_id(self, quiz_df, user_id):
-        if user_id not in self.available_quiz_id_map or not self.available_quiz_id_map[user_id]:  # reset the quizes for the user
-            self.available_quiz_id_map[user_id] = quiz_df["quiz_id"].tolist()
-
-        quiz_ids = quiz_df["quiz_id"].tolist()
-        joined_quiz_ids = list(set(self.available_quiz_id_map[user_id]) & set(quiz_ids))
-        if not joined_quiz_ids:
-            return -1
-
-        quiz_id = random.choice(joined_quiz_ids)
-        self.available_quiz_id_map[user_id].remove(quiz_id)
-        return quiz_id
 
     def update_cwel_usage_map(self, cwel_giver_id, cwel_value) -> [bool, str]:
         if (
@@ -165,11 +144,6 @@ class BotState:
 
     def find_active_guess_quiz(self, user_id: int) -> tuple[dict, type] | None:
         """Return the (cache_dict, quiz_class) pair holding *user_id*'s active quiz, or None."""
-        from src.models.quizzes.capital_quiz import CapitalQuiz
-        from src.models.quizzes.city_quiz import CityQuiz
-        from src.models.quizzes.flag_quiz import FlagQuiz
-        from src.models.quizzes.map_quiz import MapQuiz
-
         for cache_dict, quiz_class in (
             (self.map_quiz_cache, MapQuiz),
             (self.flag_quiz_cache, FlagQuiz),

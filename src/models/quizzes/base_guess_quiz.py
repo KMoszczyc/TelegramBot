@@ -3,6 +3,7 @@ from abc import ABC, abstractmethod
 import pandas as pd
 
 from src.core.credit_amount import CreditAmount
+from src.models.quizzes.quiz_matcher import is_answer_correct as matcher_is_answer_correct
 
 
 class BaseGuessQuiz(ABC):
@@ -31,8 +32,6 @@ class BaseGuessQuiz(ABC):
         valid_answers: set[str],
         known_country_names: set[str] | None = None,
     ) -> bool:
-        from src.models.quizzes.quiz_matcher import is_answer_correct as matcher_is_answer_correct
-
         return matcher_is_answer_correct(user_answer, valid_answers, known_country_names=known_country_names)
 
     @abstractmethod
