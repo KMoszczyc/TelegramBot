@@ -927,8 +927,8 @@ async def test_btn_recap_callback_switches_tab_sort_and_handles_expiry(mocker, c
 
 
 @pytest.mark.asyncio
-async def test_btn_recap_callback_browse_and_media_navigation(tmp_path, mocker, chat_commands, update, context):
-    from src.models.data.recap import RecapGranularity, build_recap_session
+async def test_btn_recap_callback_single_message_media_navigation_and_return_to_text(tmp_path, mocker, chat_commands, update, context):
+    from src.models.data.recap import RecapGranularity, RecapSortOrder, RecapTab, build_recap_session
 
     img1 = tmp_path / "1.jpg"
     img2 = tmp_path / "2.jpg"
@@ -958,24 +958,46 @@ async def test_btn_recap_callback_browse_and_media_navigation(tmp_path, mocker, 
     chat_commands.bot_state.get_recap_session.return_value = session
 
     query = MagicMock()
-    query.data = f"recap:{session.session_id}:browse:0"
     query.answer = AsyncMock()
+    query.edit_message_text = AsyncMock()
     query.edit_message_media = AsyncMock()
     query.message = MagicMock()
     query.message.delete = AsyncMock()
     update.callback_query = query
 
+    # Text -> Media: sends media and deletes old text message
+    query.data = f"recap:{session.session_id}:tab:memes"
     await chat_commands.btn_recap_callback(update, context)
+    assert session.active_tab == RecapTab.MEMES
+    assert session.is_media_message is True
     mock_send.assert_awaited_once()
     assert mock_send.call_args.args[2] == MessageType.IMAGE
     assert "1/2 · Jan 2025" in mock_send.call_args.args[3]
+    assert "(🖼 Meme)" not in mock_send.call_args.args[3]
+    query.message.delete.assert_awaited_once()
 
+    # Media -> Media (Prev/Next): edits in-place without sending a new message
+    mock_send.reset_mock()
+    query.message.delete.reset_mock()
     query.data = f"recap:{session.session_id}:media:1"
     await chat_commands.btn_recap_callback(update, context)
+    mock_send.assert_not_awaited()
     query.edit_message_media.assert_awaited_once()
 
-    query.data = f"recap:{session.session_id}:close:0"
+    # Sort while in media tab edits media in-place
+    query.edit_message_media.reset_mock()
+    query.data = f"recap:{session.session_id}:sort:top"
     await chat_commands.btn_recap_callback(update, context)
+    assert session.sort_order == RecapSortOrder.TOP_REACTIONS
+    query.edit_message_media.assert_awaited_once()
+
+    # Media -> Text (All): sends text and deletes old media message
+    query.data = f"recap:{session.session_id}:tab:all"
+    await chat_commands.btn_recap_callback(update, context)
+    assert session.active_tab == RecapTab.ALL
+    assert session.is_media_message is False
+    mock_send.assert_awaited_once()
+    assert mock_send.call_args.args[2] == MessageType.TEXT
     query.message.delete.assert_awaited_once()
 
 
@@ -1007,15 +1029,7 @@ async def test_btn_recap_callback_audio_gif_tabs_and_mixed_media_fallback(tmp_pa
         "src.models.data.recap.core_utils.message_id_to_path",
         side_effect=lambda mid, _: path_map.get(mid),
     )
-    sent_viewer = MagicMock()
-    sent_viewer.message_id = 777
-    mock_send = mocker.patch(
-        "src.commands.chat_commands.core_utils.send_message",
-        new_callable=AsyncMock,
-        return_value=sent_viewer,
-    )
-    context.bot.edit_message_media = AsyncMock(side_effect=telegram.error.BadRequest("Type mismatch"))
-    context.bot.delete_message = AsyncMock()
+    mock_send = mocker.patch("src.commands.chat_commands.core_utils.send_message", new_callable=AsyncMock)
 
     df = pd.DataFrame(
         [
@@ -1043,32 +1057,38 @@ async def test_btn_recap_callback_audio_gif_tabs_and_mixed_media_fallback(tmp_pa
     query.message.delete = AsyncMock()
     update.callback_query = query
 
-    # Clicking GIFs tab immediately auto-shows the GIF without requiring Browse Media
+    # Text -> GIFs replaces text message with GIF
     query.data = f"recap:{session.session_id}:tab:gifs"
     await chat_commands.btn_recap_callback(update, context)
     assert session.active_tab == RecapTab.GIFS
-    assert session.viewer_message_id == 777
+    assert session.is_media_message is True
     mock_send.assert_awaited_once()
     assert mock_send.call_args.args[2] == MessageType.GIF
+    query.message.delete.assert_awaited_once()
 
-    # Switching to Audio tab attempts to update viewer 777, falls back on BadRequest, and cleans up old viewer
+    # GIFs -> Audio tries in-place edit_message_media, falls back to send + delete on BadRequest
     mock_send.reset_mock()
+    query.message.delete.reset_mock()
     query.data = f"recap:{session.session_id}:tab:audio"
     await chat_commands.btn_recap_callback(update, context)
     assert session.active_tab == RecapTab.AUDIO
-    context.bot.edit_message_media.assert_awaited_once()
+    assert session.is_media_message is True
+    query.edit_message_media.assert_awaited_once()
     mock_send.assert_awaited_once()
     assert mock_send.call_args.args[2] == MessageType.AUDIO
     assert "1/1 · Mar 2025" in mock_send.call_args.args[3]
-    context.bot.delete_message.assert_awaited_once_with(chat_id=999, message_id=777)
+    query.message.delete.assert_awaited_once()
 
-    # Stepping onto audio in All tab falls back to repost + delete when Telegram rejects media class swap
-    session.active_tab = RecapTab.ALL
+    # Audio -> empty Videos tab falls back to text message and deletes audio message
     mock_send.reset_mock()
-    query.data = f"recap:{session.session_id}:media:2"
+    query.message.delete.reset_mock()
+    query.data = f"recap:{session.session_id}:tab:videos"
     await chat_commands.btn_recap_callback(update, context)
+    assert session.active_tab == RecapTab.VIDEOS
+    assert session.is_media_message is False
     mock_send.assert_awaited_once()
-    assert mock_send.call_args.args[2] == MessageType.AUDIO
+    assert mock_send.call_args.args[2] == MessageType.TEXT
+    assert "No reacted items found" in mock_send.call_args.args[3]
     query.message.delete.assert_awaited_once()
 
 
@@ -1084,14 +1104,7 @@ async def test_btn_recap_callback_auto_shows_and_updates_viewer_across_media_tab
         "src.models.data.recap.core_utils.message_id_to_path",
         side_effect=lambda mid, _: str(img) if mid == "10" else str(vid),
     )
-    sent_viewer = MagicMock()
-    sent_viewer.message_id = 555
-    mock_send = mocker.patch(
-        "src.commands.chat_commands.core_utils.send_message",
-        new_callable=AsyncMock,
-        return_value=sent_viewer,
-    )
-    context.bot.edit_message_media = AsyncMock()
+    mock_send = mocker.patch("src.commands.chat_commands.core_utils.send_message", new_callable=AsyncMock)
 
     df = pd.DataFrame(
         [
@@ -1114,26 +1127,42 @@ async def test_btn_recap_callback_auto_shows_and_updates_viewer_across_media_tab
     query = MagicMock()
     query.answer = AsyncMock()
     query.edit_message_text = AsyncMock()
+    query.edit_message_media = AsyncMock()
+    query.message = MagicMock()
+    query.message.delete = AsyncMock()
     update.callback_query = query
 
-    # Text tab does not auto-send media
+    # Text -> Text edits in-place
     query.data = f"recap:{session.session_id}:tab:text"
     await chat_commands.btn_recap_callback(update, context)
     mock_send.assert_not_awaited()
+    query.edit_message_text.assert_awaited_once()
+    assert session.is_media_message is False
 
-    # Memes tab auto-sends meme viewer
+    # Text -> Memes replaces message with image
     query.data = f"recap:{session.session_id}:tab:memes"
     await chat_commands.btn_recap_callback(update, context)
     assert session.active_tab == RecapTab.MEMES
-    assert session.viewer_message_id == 555
+    assert session.is_media_message is True
     mock_send.assert_awaited_once()
     assert mock_send.call_args.args[2] == MessageType.IMAGE
+    query.message.delete.assert_awaited_once()
 
-    # Videos tab edits the already-open viewer 555 in-place instead of sending a duplicate message
+    # Memes -> Videos edits the same media message in-place without sending a duplicate
     mock_send.reset_mock()
+    query.message.delete.reset_mock()
     query.data = f"recap:{session.session_id}:tab:videos"
     await chat_commands.btn_recap_callback(update, context)
     assert session.active_tab == RecapTab.VIDEOS
+    assert session.is_media_message is True
     mock_send.assert_not_awaited()
-    context.bot.edit_message_media.assert_awaited_once()
-    assert context.bot.edit_message_media.await_args.kwargs["message_id"] == 555
+    query.edit_message_media.assert_awaited_once()
+    query.message.delete.assert_not_awaited()
+
+    # Missing file on disk during media navigation answers with notice and keeps message intact
+    mocker.patch("src.models.data.recap.build_input_media", side_effect=FileNotFoundError("gone"))
+    query.answer.reset_mock()
+    query.data = f"recap:{session.session_id}:media:0"
+    await chat_commands.btn_recap_callback(update, context)
+    query.answer.assert_awaited_once_with("Media file is no longer available on disk.")
+    query.message.delete.assert_not_awaited()

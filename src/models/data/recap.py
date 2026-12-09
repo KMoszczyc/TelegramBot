@@ -1,5 +1,6 @@
 import html
 import os
+import re
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -12,15 +13,17 @@ import telegram
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputMediaAnimation, InputMediaAudio, InputMediaPhoto, InputMediaVideo
 
 import src.core.utils as core_utils
-from src.config.constants import RECAP_CALLBACK_PREFIX, TIMEZONE
+from src.config.constants import RECAP_CALLBACK_PREFIX, TELEGRAM_CAPTION_MAX_LENGTH, TIMEZONE
 from src.config.enums import EmojiType, MessageType, PeriodFilterMode
 from src.models.data.command_args import CommandArgs
 
 MAX_RECAP_PAGE_CHARS = 3400
-MAX_RECAP_PAGE_ITEMS = 12
-MAX_SNIPPET_LENGTH = 65
+MAX_RECAP_PAGE_ITEMS = 8
+MAX_SNIPPET_LENGTH = 280
 MAX_DISTINCT_EMOJIS = 5
 MAX_CAPTION_TEXT_LENGTH = 700
+
+_MARKDOWN_MENTION_RE = re.compile(r"\[([^\]]+)\]\(tg://user\?id=\d+\)")
 
 
 class RecapGranularity(Enum):
@@ -63,23 +66,12 @@ TAB_LABELS: dict[RecapTab, str] = {
 }
 
 TYPE_BADGES: dict[MessageType, str] = {
-    MessageType.TEXT: "💬",
     MessageType.IMAGE: "🖼",
     MessageType.VIDEO: "🎬",
     MessageType.VIDEO_NOTE: "⭕",
     MessageType.GIF: "🎞",
     MessageType.AUDIO: "🎵",
     MessageType.VOICE: "🎙",
-}
-
-TYPE_NAMES: dict[MessageType, str] = {
-    MessageType.TEXT: "Message",
-    MessageType.IMAGE: "Meme",
-    MessageType.VIDEO: "Video",
-    MessageType.VIDEO_NOTE: "Video note",
-    MessageType.GIF: "GIF",
-    MessageType.AUDIO: "Audio",
-    MessageType.VOICE: "Voice",
 }
 
 MEDIA_RECAP_TABS = {
@@ -141,7 +133,7 @@ class RecapSession:
     show_username: bool = True
     chat_id: int | None = None
     chat_username: str | None = None
-    viewer_message_id: int | None = None
+    is_media_message: bool = False
 
 
 def parse_recap_granularity(value: str) -> RecapGranularity | None:
@@ -393,26 +385,56 @@ def _format_reaction_summary(reactions_num: int, reaction_emojis: list[str]) -> 
     return f"{reactions_num} {top_emojis}"
 
 
+def _clean_markdown_mentions(text: str) -> str:
+    """Replace raw Telegram markdown user mentions with plain display names."""
+    return _MARKDOWN_MENTION_RE.sub(r"\1", text)
+
+
+def _truncate_text(text: str, max_len: int) -> str:
+    """Truncate text to at most max_len characters, preferring a word boundary."""
+    if max_len <= 0:
+        return ""
+    if len(text) <= max_len:
+        return text
+    if max_len == 1:
+        return "…"
+    candidate = text[: max_len - 1]
+    if not text[max_len - 1].isspace():
+        last_space = candidate.rfind(" ")
+        if last_space >= max_len // 2:
+            candidate = candidate[:last_space]
+    return candidate.rstrip() + "…"
+
+
+def _render_recap_header(session: RecapSession) -> str:
+    """Render the shared HTML title and active filter subtitle for recap views."""
+    sort_label = "Timeline" if session.sort_order == RecapSortOrder.CHRONOLOGICAL else "Top first"
+    tab_label = TAB_LABELS[session.active_tab]
+    granularity_label = GRANULARITY_LABELS[session.granularity]
+    return f"<b>{html.escape(session.headline)}</b>\n<i>{html.escape(tab_label)} · by {granularity_label} · {sort_label}</i>"
+
+
 def _format_snippet(item: RecapItem) -> str:
-    """Build a single-line HTML-safe text snippet or media placeholder."""
-    collapsed = " ".join(item.text.split())
+    """Build a cleaned, HTML-safe text snippet or empty string when no text is present."""
+    collapsed = " ".join(_clean_markdown_mentions(item.text).split())
     if not collapsed:
-        return html.escape(f"[{TYPE_NAMES.get(item.message_type, item.message_type.value)}]")
-    if len(collapsed) > MAX_SNIPPET_LENGTH:
-        collapsed = collapsed[: MAX_SNIPPET_LENGTH - 1].rstrip() + "…"
-    return html.escape(collapsed)
+        return ""
+    return html.escape(_truncate_text(collapsed, MAX_SNIPPET_LENGTH))
 
 
 def _format_recap_row(item: RecapItem, session: RecapSession) -> str:
-    """Format a single recap item row in HTML."""
-    badge = TYPE_BADGES.get(item.message_type, "•")
+    """Format a single recap item as a 2-line HTML card with blockquote content."""
+    media_prefix = f"{TYPE_BADGES[item.message_type]} " if item.message_type in TYPE_BADGES else ""
     bucket = html.escape(item.bucket_label)
     reactions = html.escape(_format_reaction_summary(item.reactions_num, item.reaction_emojis))
-    snippet = _format_snippet(item)
     link = core_utils.build_telegram_message_link(session.chat_id, session.chat_username, item.message_id)
-    link_html = f' <a href="{html.escape(link, quote=True)}">↗</a>' if link else ""
-    user_part = f" <b>{html.escape(item.final_username)}</b>" if session.show_username else ""
-    return f"• <b>{bucket}</b>{user_part} ({reactions}) {badge} {snippet}{link_html}"
+    link_html = f'  <a href="{html.escape(link, quote=True)}">↗</a>' if link else ""
+    user_part = f" · {html.escape(item.final_username)}" if session.show_username else ""
+    header_line = f"{media_prefix}<b>{bucket}</b>{user_part} · {reactions}{link_html}"
+    snippet = _format_snippet(item)
+    if not snippet:
+        return header_line
+    return f"{header_line}\n<blockquote>{snippet}</blockquote>"
 
 
 def _paginate_rows(rows: list[str], header: str) -> list[list[str]]:
@@ -425,13 +447,14 @@ def _paginate_rows(rows: list[str], header: str) -> list[list[str]]:
     current_len = len(header) + 2
 
     for row in rows:
-        row_len = len(row) + 1
+        separator_len = 2 if current_page else 0
+        row_len = len(row) + separator_len
         would_exceed_chars = current_page and (current_len + row_len > MAX_RECAP_PAGE_CHARS)
         would_exceed_count = len(current_page) >= MAX_RECAP_PAGE_ITEMS
         if would_exceed_chars or would_exceed_count:
             pages.append(current_page)
             current_page = [row]
-            current_len = len(header) + 2 + row_len
+            current_len = len(header) + 2 + len(row)
         else:
             current_page.append(row)
             current_len += row_len
@@ -444,10 +467,7 @@ def _paginate_rows(rows: list[str], header: str) -> list[list[str]]:
 def render_recap_page(session: RecapSession, page: int = 0) -> tuple[str, int, int]:
     """Render an HTML recap message page; returns (html_text, clamped_page, total_pages)."""
     items = sort_recap_items(session.items_by_tab.get(session.active_tab, []), session.sort_order)
-    sort_label = "Timeline" if session.sort_order == RecapSortOrder.CHRONOLOGICAL else "Top first"
-    tab_label = TAB_LABELS[session.active_tab]
-    granularity_label = GRANULARITY_LABELS[session.granularity]
-    header = f"<b>{html.escape(session.headline)}</b>\n<i>{html.escape(tab_label)} · by {granularity_label} · {sort_label}</i>"
+    header = _render_recap_header(session)
 
     if not items:
         return f"{header}\n\nNo reacted items found for this filter.", 0, 1
@@ -457,7 +477,7 @@ def render_recap_page(session: RecapSession, page: int = 0) -> tuple[str, int, i
     total_pages = len(pages)
     clamped_page = max(0, min(page, total_pages - 1))
     page_footer = f"\n\n<i>Page {clamped_page + 1}/{total_pages}</i>" if total_pages > 1 else ""
-    body = "\n".join(pages[clamped_page])
+    body = "\n\n".join(pages[clamped_page])
     return f"{header}\n\n{body}{page_footer}", clamped_page, total_pages
 
 
@@ -465,8 +485,8 @@ def _cb(session_id: str, action: str, value: str | int) -> str:
     return f"{RECAP_CALLBACK_PREFIX}{session_id}:{action}:{value}"
 
 
-def build_recap_list_keyboard(session: RecapSession, page: int, total_pages: int) -> InlineKeyboardMarkup:
-    """Build inline buttons for tab switching, sorting, pagination, and media browsing."""
+def _build_tab_rows(session: RecapSession) -> list[list[InlineKeyboardButton]]:
+    """Build the two-row tab switcher inline keyboard section."""
     tab_buttons = [
         InlineKeyboardButton(
             f"[{TAB_LABELS[tab]}]" if tab == session.active_tab else TAB_LABELS[tab],
@@ -474,16 +494,19 @@ def build_recap_list_keyboard(session: RecapSession, page: int, total_pages: int
         )
         for tab in RecapTab
     ]
-    tab_rows = [tab_buttons[:3], tab_buttons[3:]]
+    return [tab_buttons[:3], tab_buttons[3:]]
 
+
+def _build_sort_button(session: RecapSession) -> InlineKeyboardButton:
+    """Build the inline button that toggles chronological vs top-reactions sorting."""
     next_sort = RecapSortOrder.TOP_REACTIONS if session.sort_order == RecapSortOrder.CHRONOLOGICAL else RecapSortOrder.CHRONOLOGICAL
     sort_btn_label = "🔥 Top First" if next_sort == RecapSortOrder.TOP_REACTIONS else "📅 Timeline"
-    action_row = [InlineKeyboardButton(sort_btn_label, callback_data=_cb(session.session_id, "sort", next_sort.value))]
+    return InlineKeyboardButton(sort_btn_label, callback_data=_cb(session.session_id, "sort", next_sort.value))
 
-    if get_media_items(session):
-        action_row.append(InlineKeyboardButton("🖼 Browse Media", callback_data=_cb(session.session_id, "browse", 0)))
 
-    rows = [*tab_rows, action_row]
+def build_recap_list_keyboard(session: RecapSession, page: int, total_pages: int) -> InlineKeyboardMarkup:
+    """Build inline buttons for tab switching, sorting, and list pagination."""
+    rows = [*_build_tab_rows(session), [_build_sort_button(session)]]
 
     if total_pages > 1:
         prev_page = (page - 1) % total_pages
@@ -505,29 +528,40 @@ def get_media_items(session: RecapSession) -> list[RecapItem]:
     return [item for item in items if item.message_type in MEDIA_MESSAGE_TYPES and item.media_path and os.path.exists(item.media_path)]
 
 
+def should_render_media_view(session: RecapSession) -> bool:
+    """Return True when the active tab is a media tab with at least one playable local media file."""
+    return session.active_tab in MEDIA_RECAP_TABS and bool(get_media_items(session))
+
+
 def build_recap_media_caption(item: RecapItem, index: int, total: int, session: RecapSession) -> str:
-    """Build HTML caption for an item in the in-place media viewer."""
-    badge = TYPE_BADGES.get(item.message_type, "📎")
-    type_name = TYPE_NAMES.get(item.message_type, item.message_type.value)
+    """Build HTML caption for an item in the single-message recap media view."""
     reactions = html.escape(_format_reaction_summary(item.reactions_num, item.reaction_emojis))
     date_str = item.timestamp.strftime("%d-%m-%Y %H:%M")
-    user_part = f" · <b>{html.escape(item.final_username)}</b>" if session.show_username else ""
-    header = (
-        f"<b>{index + 1}/{total} · {html.escape(item.bucket_label)}</b> ({badge} {type_name})\n"
-        f"Reactions: <b>{reactions}</b>{user_part}\n"
-        f"<i>{date_str}</i>"
-    )
-    collapsed_caption = " ".join(item.text.split())
+    user_part = f" · {html.escape(item.final_username)}" if session.show_username else ""
+    meta = f"<b>{index + 1}/{total} · {html.escape(item.bucket_label)}</b>{user_part} · {reactions}\n<i>{date_str}</i>"
+    base = f"{_render_recap_header(session)}\n\n{meta}"
+
+    collapsed_caption = " ".join(_clean_markdown_mentions(item.text).split())
     if not collapsed_caption:
-        return header
-    if len(collapsed_caption) > MAX_CAPTION_TEXT_LENGTH:
-        collapsed_caption = collapsed_caption[: MAX_CAPTION_TEXT_LENGTH - 1].rstrip() + "…"
-    return f"{header}\n\n{html.escape(collapsed_caption)}"
+        return base
+
+    available = min(MAX_CAPTION_TEXT_LENGTH, TELEGRAM_CAPTION_MAX_LENGTH - len(base) - len("\n\n<blockquote></blockquote>"))
+    if available <= 1:
+        return base
+    truncated = _truncate_text(collapsed_caption, available)
+    return f"{base}\n\n<blockquote>{html.escape(truncated)}</blockquote>"
 
 
 def build_recap_media_keyboard(session: RecapSession, item: RecapItem, index: int, total: int) -> InlineKeyboardMarkup:
-    """Build inline navigation keyboard for the in-place media viewer."""
-    rows: list[list[InlineKeyboardButton]] = []
+    """Build inline keyboard for the single-message recap media view."""
+    rows = _build_tab_rows(session)
+
+    action_row = [_build_sort_button(session)]
+    link = core_utils.build_telegram_message_link(session.chat_id, session.chat_username, item.message_id)
+    if link:
+        action_row.append(InlineKeyboardButton("🔗 Jump to message", url=link))
+    rows.append(action_row)
+
     if total > 1:
         prev_idx = (index - 1) % total
         next_idx = (index + 1) % total
@@ -539,12 +573,6 @@ def build_recap_media_keyboard(session: RecapSession, item: RecapItem, index: in
             ]
         )
 
-    bottom_row: list[InlineKeyboardButton] = []
-    link = core_utils.build_telegram_message_link(session.chat_id, session.chat_username, item.message_id)
-    if link:
-        bottom_row.append(InlineKeyboardButton("🔗 Jump to message", url=link))
-    bottom_row.append(InlineKeyboardButton("✖ Close", callback_data=_cb(session.session_id, "close", 0)))
-    rows.append(bottom_row)
     return InlineKeyboardMarkup(rows)
 
 

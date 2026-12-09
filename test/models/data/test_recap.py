@@ -4,7 +4,7 @@ import pandas as pd
 import pytest
 from telegram import InputMediaAnimation, InputMediaAudio, InputMediaPhoto, InputMediaVideo
 
-from src.config.constants import TIMEZONE
+from src.config.constants import TELEGRAM_CAPTION_MAX_LENGTH, TIMEZONE
 from src.config.enums import EmojiType, MessageType, PeriodFilterMode
 from src.models.data.command_args import CommandArgs
 from src.models.data.recap import (
@@ -12,6 +12,10 @@ from src.models.data.recap import (
     RecapItem,
     RecapSortOrder,
     RecapTab,
+    _clean_markdown_mentions,
+    _format_recap_row,
+    _render_recap_header,
+    _truncate_text,
     build_input_media,
     build_recap_items,
     build_recap_list_keyboard,
@@ -24,6 +28,7 @@ from src.models.data.recap import (
     parse_recap_granularity,
     render_recap_page,
     resolve_recap_granularity,
+    should_render_media_view,
     sort_recap_items,
 )
 
@@ -162,7 +167,7 @@ def test_render_recap_page_escapes_html_and_paginates():
                 i + 1,
                 pd.Timestamp(f"2025-01-{i + 1:02d} 12:00", tz=TIMEZONE),
                 "user_<x>",
-                f"<script>alert({i})</script>",
+                f"<script>alert({i})</script> [Kamil Valetudowicz](tg://user?id=1652077322)",
                 None,
                 ["👍"] * (i + 1),
                 i + 1,
@@ -183,12 +188,18 @@ def test_render_recap_page_escapes_html_and_paginates():
     assert total_pages == 2
     assert "&lt;script&gt;" in page0
     assert "&lt;x&gt;" in page0
+    assert "Kamil Valetudowicz" in page0
+    assert "tg://user" not in page0
+    assert "<blockquote>" in page0
+    assert "💬" not in page0
     assert "https://t.me/c/1234567890/1" in page0
     assert "Page 1/2" in page0
+    assert page0.count("<blockquote>") == 8
 
     page1, p1_idx, _ = render_recap_page(session, page=99)
     assert p1_idx == 1
     assert "Page 2/2" in page1
+    assert page1.count("<blockquote>") == 7
 
 
 def test_keyboards_and_media_helpers(tmp_path, mocker):
@@ -212,7 +223,7 @@ def test_keyboards_and_media_helpers(tmp_path, mocker):
 
     df = _make_df(
         [
-            (1, pd.Timestamp("2025-01-10 10:00", tz=TIMEZONE), "user_a", "meme", None, ["👍"], 1, "image"),
+            (1, pd.Timestamp("2025-01-10 10:00", tz=TIMEZONE), "user_a", "meme caption [Bob](tg://user?id=42)", None, ["👍"], 1, "image"),
             (2, pd.Timestamp("2025-02-10 10:00", tz=TIMEZONE), "user_b", "vid", None, ["🔥"], 1, "video"),
             (3, pd.Timestamp("2025-03-10 10:00", tz=TIMEZONE), "user_c", "", None, ["😂"], 1, "gif"),
             (4, pd.Timestamp("2025-04-10 10:00", tz=TIMEZONE), "user_a", "", None, ["❤️"], 1, "audio"),
@@ -229,15 +240,33 @@ def test_keyboards_and_media_helpers(tmp_path, mocker):
     flat_callbacks = [btn.callback_data for row in list_kb.inline_keyboard for btn in row if btn.callback_data]
     assert any(":tab:gifs" in cb for cb in flat_callbacks)
     assert any(":tab:audio" in cb for cb in flat_callbacks)
-    assert any(":browse:0" in cb for cb in flat_callbacks)
+    assert not any(":browse:" in cb for cb in flat_callbacks)
 
     media_items = get_media_items(session)
     assert len(media_items) == 4
+    assert should_render_media_view(session) is False
+    session.active_tab = RecapTab.MEMES
+    assert should_render_media_view(session) is True
 
     caption = build_recap_media_caption(media_items[0], 0, len(media_items), session)
+    assert "Top Recap (past year)" in caption
     assert "1/4 · Jan 2025" in caption
+    assert "<blockquote>meme caption Bob</blockquote>" in caption
+    assert "tg://user" not in caption
+    assert "(🖼 Meme)" not in caption
+    assert len(caption) <= TELEGRAM_CAPTION_MAX_LENGTH
+
+    captionless = build_recap_media_caption(media_items[2], 2, len(media_items), session)
+    assert "<blockquote>" not in captionless
+    assert "(🎞 GIF)" not in captionless
+
     media_kb = build_recap_media_keyboard(session, media_items[0], 0, len(media_items))
+    media_callbacks = [btn.callback_data for row in media_kb.inline_keyboard for btn in row if btn.callback_data]
     assert any(btn.url == "https://t.me/c/999/1" for row in media_kb.inline_keyboard for btn in row)
+    assert any(":tab:all" in cb for cb in media_callbacks)
+    assert any(":sort:top" in cb for cb in media_callbacks)
+    assert any(":media:1" in cb for cb in media_callbacks)
+    assert not any(":close:" in cb for cb in media_callbacks)
 
     assert isinstance(build_input_media(media_items[0], caption), InputMediaPhoto)
     assert isinstance(build_input_media(media_items[1], caption), InputMediaVideo)
@@ -275,3 +304,134 @@ def test_build_input_media_missing_file_raises():
     )
     with pytest.raises(FileNotFoundError):
         build_input_media(item, "caption")
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        pytest.param("plain text", "plain text", id="no_mentions"),
+        pytest.param(
+            "A co uważa [Kamil Valetudowicz](tg://user?id=1652077322)",
+            "A co uważa Kamil Valetudowicz",
+            id="single_mention",
+        ),
+        pytest.param(
+            "[Alice](tg://user?id=1) and [Bob](tg://user?id=2)!",
+            "Alice and Bob!",
+            id="multiple_mentions",
+        ),
+        pytest.param("[link](https://example.com)", "[link](https://example.com)", id="non_user_link_kept"),
+    ],
+)
+def test_clean_markdown_mentions(raw, expected):
+    assert _clean_markdown_mentions(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "max_len", "expected"),
+    [
+        pytest.param("short message", 50, "short message", id="under_limit"),
+        pytest.param("hello world again", 12, "hello world…", id="exact_word_boundary"),
+        pytest.param("one two three four", 13, "one two…", id="backs_off_to_word_boundary"),
+        pytest.param("abcdefghijklmno", 10, "abcdefghi…", id="no_space_hard_cut"),
+        pytest.param("hi superlongwordwithoutspaces", 10, "hi superl…", id="early_space_falls_back_to_hard_cut"),
+        pytest.param("hello", 0, "", id="zero_limit"),
+        pytest.param("hello", 1, "…", id="one_char_limit"),
+    ],
+)
+def test_truncate_text(text, max_len, expected):
+    assert _truncate_text(text, max_len) == expected
+
+
+@pytest.mark.parametrize(
+    ("msg_type", "text", "expect_icon", "expect_blockquote"),
+    [
+        pytest.param(MessageType.TEXT, "Hello world", None, True, id="text_message_no_icon"),
+        pytest.param(MessageType.IMAGE, "Funny caption", "🖼", True, id="image_with_caption"),
+        pytest.param(MessageType.IMAGE, "", "🖼", False, id="image_without_caption_no_placeholder"),
+        pytest.param(MessageType.VIDEO, "   ", "🎬", False, id="video_whitespace_caption_omitted"),
+    ],
+)
+def test_format_recap_row_layout(msg_type, text, expect_icon, expect_blockquote):
+    session = build_recap_session(
+        filtered_df=pd.DataFrame(),
+        headline="Top Recap (yesterday)",
+        emoji_type=EmojiType.ALL,
+        granularity=RecapGranularity.HOUR,
+        chat_id=-1001234567890,
+    )
+    item = RecapItem(
+        bucket_key="2025-01-01 11:00",
+        bucket_label="01 Jan 11:00",
+        bucket_start=pd.Timestamp("2025-01-01 11:00"),
+        message_id=42,
+        message_type=msg_type,
+        final_username="alice",
+        timestamp=datetime(2025, 1, 1, 11, 0),
+        text=text,
+        reactions_num=3,
+        reaction_emojis=["❤️", "❤️", "👍"],
+    )
+    row = _format_recap_row(item, session)
+    first_line = row.splitlines()[0]
+    assert "↗" in first_line
+    assert "💬" not in row
+    assert "[Meme]" not in row
+    assert "[Video]" not in row
+    if expect_icon:
+        assert first_line.startswith(f"{expect_icon} ")
+    else:
+        assert first_line.startswith("<b>")
+    assert ("<blockquote>" in row) is expect_blockquote
+
+
+def test_render_recap_header_and_long_media_caption_stays_within_telegram_limit():
+    session = build_recap_session(
+        filtered_df=pd.DataFrame(),
+        headline="Top Recap (yesterday)",
+        emoji_type=EmojiType.ALL,
+        granularity=RecapGranularity.HOUR,
+        chat_id=-100123,
+    )
+    session.active_tab = RecapTab.MEMES
+    session.sort_order = RecapSortOrder.TOP_REACTIONS
+    header = _render_recap_header(session)
+    assert "<b>Top Recap (yesterday)</b>" in header
+    assert "🖼 Memes · by hourly · Top first" in header
+
+    item = RecapItem(
+        bucket_key="2025-01-01 11:00",
+        bucket_label="01 Jan 11:00",
+        bucket_start=pd.Timestamp("2025-01-01 11:00"),
+        message_id=1,
+        message_type=MessageType.IMAGE,
+        final_username="alice",
+        timestamp=datetime(2025, 1, 1, 11, 0),
+        text="word " * 400,
+        reactions_num=5,
+        reaction_emojis=["❤️"],
+    )
+    caption = build_recap_media_caption(item, 0, 1, session)
+    assert len(caption) <= TELEGRAM_CAPTION_MAX_LENGTH
+    assert caption.endswith("…</blockquote>")
+
+
+@pytest.mark.parametrize(
+    ("tab", "file_exists", "expected"),
+    [
+        pytest.param(RecapTab.ALL, True, False, id="all_tab_is_text"),
+        pytest.param(RecapTab.TEXT, True, False, id="messages_tab_is_text"),
+        pytest.param(RecapTab.MEMES, True, True, id="memes_tab_with_file_is_media"),
+        pytest.param(RecapTab.MEMES, False, False, id="memes_tab_missing_file_falls_back_to_text"),
+        pytest.param(RecapTab.VIDEOS, True, False, id="empty_media_tab_is_text"),
+    ],
+)
+def test_should_render_media_view(tmp_path, mocker, tab, file_exists, expected):
+    img = tmp_path / "1.jpg"
+    if file_exists:
+        img.write_bytes(b"img")
+    mocker.patch("src.models.data.recap.core_utils.message_id_to_path", return_value=str(img))
+    df = _make_df([(1, pd.Timestamp("2025-01-10 10:00", tz=TIMEZONE), "alice", "hi", None, ["👍"], 1, "image")])
+    session = build_recap_session(df, "Top Recap", EmojiType.ALL, RecapGranularity.MONTH)
+    session.active_tab = tab
+    assert should_render_media_view(session) is expected
