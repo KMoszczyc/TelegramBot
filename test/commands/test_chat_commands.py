@@ -976,9 +976,9 @@ async def test_btn_recap_callback_single_message_media_navigation_and_return_to_
     update.callback_query = query
 
     # Text -> Media: sends media and deletes old text message
-    query.data = f"recap:{session.session_id}:tab:memes"
+    query.data = f"recap:{session.session_id}:tab:images"
     await chat_commands.btn_recap_callback(update, context)
-    assert session.active_tab == RecapTab.MEMES
+    assert session.active_tab == RecapTab.IMAGES
     assert session.is_media_message is True
     mock_send.assert_awaited_once()
     assert mock_send.call_args.args[2] == MessageType.IMAGE
@@ -1149,16 +1149,16 @@ async def test_btn_recap_callback_auto_shows_and_updates_viewer_across_media_tab
     query.edit_message_text.assert_awaited_once()
     assert session.is_media_message is False
 
-    # Text -> Memes replaces message with image
-    query.data = f"recap:{session.session_id}:tab:memes"
+    # Text -> Images replaces message with image
+    query.data = f"recap:{session.session_id}:tab:images"
     await chat_commands.btn_recap_callback(update, context)
-    assert session.active_tab == RecapTab.MEMES
+    assert session.active_tab == RecapTab.IMAGES
     assert session.is_media_message is True
     mock_send.assert_awaited_once()
     assert mock_send.call_args.args[2] == MessageType.IMAGE
     query.message.delete.assert_awaited_once()
 
-    # Memes -> Videos edits the same media message in-place without sending a duplicate
+    # Images -> Videos edits the same media message in-place without sending a duplicate
     mock_send.reset_mock()
     query.message.delete.reset_mock()
     query.data = f"recap:{session.session_id}:tab:videos"

@@ -37,7 +37,7 @@ class RecapGranularity(Enum):
 class RecapTab(Enum):
     ALL = "all"
     TEXT = "text"
-    MEMES = "memes"
+    IMAGES = "images"
     VIDEOS = "videos"
     GIFS = "gifs"
     AUDIO = "audio"
@@ -59,7 +59,7 @@ GRANULARITY_LABELS: dict[RecapGranularity, str] = {
 TAB_LABELS: dict[RecapTab, str] = {
     RecapTab.ALL: "⭐ All",
     RecapTab.TEXT: "💬 Messages",
-    RecapTab.MEMES: "🖼 Memes",
+    RecapTab.IMAGES: "🖼 Images",
     RecapTab.VIDEOS: "🎬 Videos",
     RecapTab.GIFS: "🎞 GIFs",
     RecapTab.AUDIO: "🎵 Audio",
@@ -75,7 +75,7 @@ TYPE_BADGES: dict[MessageType, str] = {
 }
 
 MEDIA_RECAP_TABS = {
-    RecapTab.MEMES,
+    RecapTab.IMAGES,
     RecapTab.VIDEOS,
     RecapTab.GIFS,
     RecapTab.AUDIO,
@@ -246,7 +246,7 @@ def filter_df_for_tab(df: pd.DataFrame, tab: RecapTab, text_filter: str | None =
     match tab:
         case RecapTab.TEXT:
             filtered = filtered[(filtered["message_type"] == MessageType.TEXT.value) & has_text]
-        case RecapTab.MEMES:
+        case RecapTab.IMAGES:
             filtered = filtered[filtered["message_type"] == MessageType.IMAGE.value]
         case RecapTab.VIDEOS:
             filtered = filtered[filtered["message_type"].isin([MessageType.VIDEO.value, MessageType.VIDEO_NOTE.value])]
@@ -489,7 +489,7 @@ def _build_tab_rows(session: RecapSession) -> list[list[InlineKeyboardButton]]:
     """Build the two-row tab switcher inline keyboard section."""
     tab_buttons = [
         InlineKeyboardButton(
-            f"[{TAB_LABELS[tab]}]" if tab == session.active_tab else TAB_LABELS[tab],
+            f"• {TAB_LABELS[tab]}" if tab == session.active_tab else TAB_LABELS[tab],
             callback_data=_cb(session.session_id, "tab", tab.value),
         )
         for tab in RecapTab

@@ -8,11 +8,13 @@ from src.config.constants import TELEGRAM_CAPTION_MAX_LENGTH, TIMEZONE
 from src.config.enums import EmojiType, MessageType, PeriodFilterMode
 from src.models.data.command_args import CommandArgs
 from src.models.data.recap import (
+    TAB_LABELS,
     RecapGranularity,
     RecapItem,
     RecapSortOrder,
     RecapTab,
     _build_nav_row,
+    _build_tab_rows,
     _clean_markdown_mentions,
     _format_recap_row,
     _render_recap_header,
@@ -108,11 +110,11 @@ def test_resolve_recap_granularity_total_uses_df_span():
     [
         pytest.param(RecapTab.ALL, None, [1, 2, 3, 4, 7, 8], id="all_non_zero"),
         pytest.param(RecapTab.TEXT, None, [1], id="text_only"),
-        pytest.param(RecapTab.MEMES, None, [2], id="memes_only"),
+        pytest.param(RecapTab.IMAGES, None, [2], id="images_only"),
         pytest.param(RecapTab.VIDEOS, None, [3, 4], id="videos_and_video_notes"),
         pytest.param(RecapTab.GIFS, None, [7], id="gifs_only"),
         pytest.param(RecapTab.AUDIO, None, [8], id="audio_only"),
-        pytest.param(RecapTab.MEMES, "ocr", [2], id="memes_ocr_filter"),
+        pytest.param(RecapTab.IMAGES, "ocr", [2], id="images_ocr_filter"),
         pytest.param(RecapTab.ALL, "hello", [1], id="text_filter_matches_caption"),
         pytest.param(RecapTab.ALL, "none", [], id="text_filter_ignores_null_fields"),
     ],
@@ -246,7 +248,7 @@ def test_keyboards_and_media_helpers(tmp_path, mocker):
     media_items = get_media_items(session)
     assert len(media_items) == 4
     assert should_render_media_view(session) is False
-    session.active_tab = RecapTab.MEMES
+    session.active_tab = RecapTab.IMAGES
     assert should_render_media_view(session) is True
 
     caption = build_recap_media_caption(media_items[0], 0, len(media_items), session)
@@ -278,9 +280,9 @@ def test_keyboards_and_media_helpers(tmp_path, mocker):
 @pytest.mark.parametrize(
     "raw, expected",
     [
-        pytest.param("recap:abcd1234:tab:memes", ("abcd1234", "tab", "memes"), id="valid_tab"),
+        pytest.param("recap:abcd1234:tab:images", ("abcd1234", "tab", "images"), id="valid_tab"),
         pytest.param("recap:abcd1234:media:3", ("abcd1234", "media", "3"), id="valid_media"),
-        pytest.param("other:abcd1234:tab:memes", None, id="wrong_prefix"),
+        pytest.param("other:abcd1234:tab:images", None, id="wrong_prefix"),
         pytest.param("recap:onlytwo", None, id="missing_parts"),
         pytest.param(None, None, id="none"),
     ],
@@ -394,11 +396,11 @@ def test_render_recap_header_and_long_media_caption_stays_within_telegram_limit(
         granularity=RecapGranularity.HOUR,
         chat_id=-100123,
     )
-    session.active_tab = RecapTab.MEMES
+    session.active_tab = RecapTab.IMAGES
     session.sort_order = RecapSortOrder.TOP_REACTIONS
     header = _render_recap_header(session)
     assert "<b>Top Recap (yesterday)</b>" in header
-    assert "🖼 Memes · by hourly · Top first" in header
+    assert "🖼 Images · by hourly · Top first" in header
 
     item = RecapItem(
         bucket_key="2025-01-01 11:00",
@@ -422,8 +424,8 @@ def test_render_recap_header_and_long_media_caption_stays_within_telegram_limit(
     [
         pytest.param(RecapTab.ALL, True, False, id="all_tab_is_text"),
         pytest.param(RecapTab.TEXT, True, False, id="messages_tab_is_text"),
-        pytest.param(RecapTab.MEMES, True, True, id="memes_tab_with_file_is_media"),
-        pytest.param(RecapTab.MEMES, False, False, id="memes_tab_missing_file_falls_back_to_text"),
+        pytest.param(RecapTab.IMAGES, True, True, id="images_tab_with_file_is_media"),
+        pytest.param(RecapTab.IMAGES, False, False, id="images_tab_missing_file_falls_back_to_text"),
         pytest.param(RecapTab.VIDEOS, True, False, id="empty_media_tab_is_text"),
     ],
 )
@@ -513,3 +515,18 @@ def test_build_recap_media_keyboard_nav_row_position(index, total, expect_nav_on
     else:
         assert len(kb.inline_keyboard) == 3
         assert kb.inline_keyboard[0][0].callback_data.endswith(":tab:all")
+
+
+@pytest.mark.parametrize("active_tab", list(RecapTab), ids=[tab.value for tab in RecapTab])
+def test_build_tab_rows_marks_active_tab_with_bullet(active_tab):
+    df = _make_df([(1, pd.Timestamp("2025-01-10 10:00", tz=TIMEZONE), "alice", "hi", None, ["👍"], 1, "text")])
+    session = build_recap_session(df, "Top Recap", EmojiType.ALL, RecapGranularity.MONTH)
+    session.active_tab = active_tab
+
+    rows = _build_tab_rows(session)
+    assert [len(row) for row in rows] == [3, 3]
+    texts = [btn.text for row in rows for btn in row]
+    expected = [f"• {TAB_LABELS[tab]}" if tab == active_tab else TAB_LABELS[tab] for tab in RecapTab]
+    assert texts == expected
+    assert "🖼 Images" in TAB_LABELS.values()
+    assert all("[" not in text and "]" not in text and "Memes" not in text for text in texts)
