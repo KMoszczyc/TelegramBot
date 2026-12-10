@@ -12,6 +12,7 @@ from src.models.data.recap import (
     RecapItem,
     RecapSortOrder,
     RecapTab,
+    _build_nav_row,
     _clean_markdown_mentions,
     _format_recap_row,
     _render_recap_header,
@@ -435,3 +436,80 @@ def test_should_render_media_view(tmp_path, mocker, tab, file_exists, expected):
     session = build_recap_session(df, "Top Recap", EmojiType.ALL, RecapGranularity.MONTH)
     session.active_tab = tab
     assert should_render_media_view(session) is expected
+
+
+@pytest.mark.parametrize(
+    ("action", "index", "total", "expected_callbacks"),
+    [
+        pytest.param("page", 0, 1, None, id="single_page_returns_none"),
+        pytest.param("page", 0, 0, None, id="zero_total_returns_none"),
+        pytest.param(
+            "page",
+            0,
+            3,
+            [("◀ Prev", "recap:sid:page:2"), ("1/3", "recap:sid:page:0"), ("Next ▶", "recap:sid:page:1")],
+            id="first_page_wraps_prev",
+        ),
+        pytest.param(
+            "media",
+            2,
+            3,
+            [("◀ Prev", "recap:sid:media:1"), ("3/3", "recap:sid:media:2"), ("Next ▶", "recap:sid:media:0")],
+            id="last_media_wraps_next",
+        ),
+    ],
+)
+def test_build_nav_row(action, index, total, expected_callbacks):
+    row = _build_nav_row("sid", action, index, total)
+    if expected_callbacks is None:
+        assert row is None
+    else:
+        assert row is not None
+        assert [(btn.text, btn.callback_data) for btn in row] == expected_callbacks
+
+
+@pytest.mark.parametrize(
+    ("page", "total_pages", "expect_nav_on_top"),
+    [
+        pytest.param(0, 1, False, id="single_page_has_no_nav_row"),
+        pytest.param(0, 3, True, id="multi_page_puts_nav_row_first"),
+    ],
+)
+def test_build_recap_list_keyboard_nav_row_position(page, total_pages, expect_nav_on_top):
+    df = _make_df([(1, pd.Timestamp("2025-01-10 10:00", tz=TIMEZONE), "alice", "hi", None, ["👍"], 1, "text")])
+    session = build_recap_session(df, "Top Recap", EmojiType.ALL, RecapGranularity.MONTH)
+
+    kb = build_recap_list_keyboard(session, page=page, total_pages=total_pages)
+    first_row_texts = [btn.text for btn in kb.inline_keyboard[0]]
+    if expect_nav_on_top:
+        assert first_row_texts == ["◀ Prev", f"{page + 1}/{total_pages}", "Next ▶"]
+        assert len(kb.inline_keyboard) == 4
+        assert kb.inline_keyboard[1][0].callback_data.endswith(":tab:all")
+        assert kb.inline_keyboard[3][0].callback_data.startswith(f"recap:{session.session_id}:sort:")
+    else:
+        assert len(kb.inline_keyboard) == 3
+        assert kb.inline_keyboard[0][0].callback_data.endswith(":tab:all")
+
+
+@pytest.mark.parametrize(
+    ("index", "total", "expect_nav_on_top"),
+    [
+        pytest.param(0, 1, False, id="single_media_has_no_nav_row"),
+        pytest.param(1, 3, True, id="multi_media_puts_nav_row_first"),
+    ],
+)
+def test_build_recap_media_keyboard_nav_row_position(index, total, expect_nav_on_top):
+    df = _make_df([(1, pd.Timestamp("2025-01-10 10:00", tz=TIMEZONE), "alice", "hi", None, ["👍"], 1, "image")])
+    session = build_recap_session(df, "Top Recap", EmojiType.ALL, RecapGranularity.MONTH, chat_id=-100999)
+    item = session.items_by_tab[RecapTab.ALL][0]
+
+    kb = build_recap_media_keyboard(session, item, index=index, total=total)
+    first_row_texts = [btn.text for btn in kb.inline_keyboard[0]]
+    if expect_nav_on_top:
+        assert first_row_texts == ["◀ Prev", f"{index + 1}/{total}", "Next ▶"]
+        assert len(kb.inline_keyboard) == 4
+        assert kb.inline_keyboard[1][0].callback_data.endswith(":tab:all")
+        assert kb.inline_keyboard[3][0].callback_data.startswith(f"recap:{session.session_id}:sort:")
+    else:
+        assert len(kb.inline_keyboard) == 3
+        assert kb.inline_keyboard[0][0].callback_data.endswith(":tab:all")

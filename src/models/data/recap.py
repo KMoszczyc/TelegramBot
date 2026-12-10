@@ -504,21 +504,24 @@ def _build_sort_button(session: RecapSession) -> InlineKeyboardButton:
     return InlineKeyboardButton(sort_btn_label, callback_data=_cb(session.session_id, "sort", next_sort.value))
 
 
+def _build_nav_row(session_id: str, action: str, index: int, total: int) -> list[InlineKeyboardButton] | None:
+    """Build a Prev / counter / Next inline keyboard row when multiple items exist."""
+    if total <= 1:
+        return None
+    prev_idx = (index - 1) % total
+    next_idx = (index + 1) % total
+    return [
+        InlineKeyboardButton("◀ Prev", callback_data=_cb(session_id, action, prev_idx)),
+        InlineKeyboardButton(f"{index + 1}/{total}", callback_data=_cb(session_id, action, index)),
+        InlineKeyboardButton("Next ▶", callback_data=_cb(session_id, action, next_idx)),
+    ]
+
+
 def build_recap_list_keyboard(session: RecapSession, page: int, total_pages: int) -> InlineKeyboardMarkup:
-    """Build inline buttons for tab switching, sorting, and list pagination."""
-    rows = [*_build_tab_rows(session), [_build_sort_button(session)]]
-
-    if total_pages > 1:
-        prev_page = (page - 1) % total_pages
-        next_page = (page + 1) % total_pages
-        rows.append(
-            [
-                InlineKeyboardButton("◀ Prev", callback_data=_cb(session.session_id, "page", prev_page)),
-                InlineKeyboardButton(f"{page + 1}/{total_pages}", callback_data=_cb(session.session_id, "page", page)),
-                InlineKeyboardButton("Next ▶", callback_data=_cb(session.session_id, "page", next_page)),
-            ]
-        )
-
+    """Build inline buttons for list pagination, tab switching, and sorting."""
+    nav_row = _build_nav_row(session.session_id, "page", page, total_pages)
+    rows = [nav_row] if nav_row is not None else []
+    rows.extend([*_build_tab_rows(session), [_build_sort_button(session)]])
     return InlineKeyboardMarkup(rows)
 
 
@@ -554,24 +557,15 @@ def build_recap_media_caption(item: RecapItem, index: int, total: int, session: 
 
 def build_recap_media_keyboard(session: RecapSession, item: RecapItem, index: int, total: int) -> InlineKeyboardMarkup:
     """Build inline keyboard for the single-message recap media view."""
-    rows = _build_tab_rows(session)
+    nav_row = _build_nav_row(session.session_id, "media", index, total)
+    rows = [nav_row] if nav_row is not None else []
+    rows.extend(_build_tab_rows(session))
 
     action_row = [_build_sort_button(session)]
     link = core_utils.build_telegram_message_link(session.chat_id, session.chat_username, item.message_id)
     if link:
         action_row.append(InlineKeyboardButton("🔗 Jump to message", url=link))
     rows.append(action_row)
-
-    if total > 1:
-        prev_idx = (index - 1) % total
-        next_idx = (index + 1) % total
-        rows.append(
-            [
-                InlineKeyboardButton("◀ Prev", callback_data=_cb(session.session_id, "media", prev_idx)),
-                InlineKeyboardButton(f"{index + 1}/{total}", callback_data=_cb(session.session_id, "media", index)),
-                InlineKeyboardButton("Next ▶", callback_data=_cb(session.session_id, "media", next_idx)),
-            ]
-        )
 
     return InlineKeyboardMarkup(rows)
 
