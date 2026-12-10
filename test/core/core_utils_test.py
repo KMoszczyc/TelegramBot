@@ -674,3 +674,43 @@ def test_build_telegram_message_link(chat_id, chat_username, message_id, expecte
     from src.core.utils import build_telegram_message_link
 
     assert build_telegram_message_link(chat_id, chat_username, message_id) == expected
+
+
+@pytest.mark.parametrize(
+    "platform, cdll_side_effect, pyarrow_raises, expect_malloc_trim",
+    [
+        pytest.param("linux", None, False, True, id="linux_calls_malloc_trim"),
+        pytest.param("win32", None, False, False, id="windows_skips_malloc_trim"),
+        pytest.param("linux", OSError("no libc"), False, False, id="linux_oserror_ignored"),
+        pytest.param("linux", None, True, True, id="pyarrow_error_ignored"),
+    ],
+)
+def test_release_memory(monkeypatch, platform, cdll_side_effect, pyarrow_raises, expect_malloc_trim):
+    from unittest.mock import MagicMock
+
+    import src.core.utils as core_utils
+
+    gc_mock = MagicMock()
+    monkeypatch.setattr(core_utils.gc, "collect", gc_mock)
+    monkeypatch.setattr(core_utils.sys, "platform", platform)
+
+    pool_mock = MagicMock()
+    if pyarrow_raises:
+        pool_mock.release_unused.side_effect = RuntimeError("pool error")
+    import pyarrow as pa
+
+    monkeypatch.setattr(pa, "default_memory_pool", lambda: pool_mock)
+
+    libc_mock = MagicMock()
+    cdll_mock = MagicMock(side_effect=cdll_side_effect) if cdll_side_effect is not None else MagicMock(return_value=libc_mock)
+    monkeypatch.setattr(core_utils.ctypes, "CDLL", cdll_mock)
+
+    core_utils.release_memory()
+
+    gc_mock.assert_called_once()
+    pool_mock.release_unused.assert_called_once()
+    if expect_malloc_trim:
+        cdll_mock.assert_called_once_with("libc.so.6")
+        libc_mock.malloc_trim.assert_called_once_with(0)
+    elif platform != "linux":
+        cdll_mock.assert_not_called()

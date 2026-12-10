@@ -823,7 +823,7 @@ def test_get_reply_message_type_not_found(chat_commands):
 
 @pytest.mark.asyncio
 async def test_update_noop_when_no_ids(chat_commands):
-    """update() returns immediately without mutating DataFrames when nothing changed."""
+    """update() returns immediately without mutating DataFrames when nothing changed, while checking ngram mtimes."""
     original_chat_len = len(chat_commands.chat_df)
     original_reactions_len = len(chat_commands.reactions_df)
 
@@ -831,11 +831,18 @@ async def test_update_noop_when_no_ids(chat_commands):
 
     assert len(chat_commands.chat_df) == original_chat_len
     assert len(chat_commands.reactions_df) == original_reactions_len
+    chat_commands.word_stats.reload_if_changed.assert_called_once()
+
+
+def test_init_loads_word_stats_read_only(command_logger, job_persistance, bot_state, db, assets):
+    with patch("src.commands.chat_commands.WordStats") as ws_cls:
+        ChatCommands(command_logger, job_persistance, bot_state, db, assets)
+    ws_cls.assert_called_once_with(db, assets, read_only=True)
 
 
 @pytest.mark.asyncio
 async def test_update_merges_new_rows(chat_commands, chat_df, reactions_df):
-    """update() replaces rows for changed message IDs and appends genuinely new ones."""
+    """update() replaces rows for changed message IDs, appends new ones, and reloads changed ngrams."""
     new_row_id = 99
     new_chat_row = pd.DataFrame(
         [(new_row_id, pd.Timestamp("2025-01-12 10:00", tz=TIMEZONE), 111, "user_a", "brand new", None, [], [], "text")],
@@ -851,8 +858,11 @@ async def test_update_merges_new_rows(chat_commands, chat_df, reactions_df):
     chat_commands.db._tables[Table.REACTIONS] = pd.concat([reactions_df, new_reaction_row], ignore_index=True)
     chat_commands.db._pending_ids = [new_row_id]
 
-    await chat_commands.update()
+    with patch("src.commands.chat_commands.WordStats") as ws_cls:
+        await chat_commands.update()
 
+    ws_cls.assert_not_called()
+    chat_commands.word_stats.reload_if_changed.assert_called_once()
     assert new_row_id in chat_commands.chat_df["message_id"].values
     assert new_row_id in chat_commands.reactions_df["message_id"].values
     # Existing rows should still be present

@@ -43,12 +43,13 @@ class ChatCommands:
         self.reactions_df = self.db.load_table(Table.REACTIONS)
         self.cwel_stats_df = self.db.load_table(Table.CWEL)
 
-        self.word_stats = WordStats(self.db, self.assets)
+        self.word_stats = WordStats(self.db, self.assets, read_only=True)
         self.command_logger = command_logger
         self.bot_state = bot_state
         self.job_persistance = job_persistance
         self.ytdl = YoutubeDownload()
 
+        core_utils.release_memory()
         self.run_update_job()
 
     def run_update_job(self):
@@ -61,10 +62,12 @@ class ChatCommands:
 
         Reads only the message IDs that ChatETL recorded since the last call,
         fetches those rows, and merges them into self.chat_df / self.reactions_df.
-        Returns immediately if nothing changed.
+        Also checks n-gram parquet mtimes so hourly ETL runs are picked up without
+        reloading unchanged files.
         """
         message_ids = await asyncio.to_thread(self.db.pop_updated_message_ids)
         if not message_ids:
+            await asyncio.to_thread(self.word_stats.reload_if_changed)
             return
 
         log.info(f"Incremental update: {len(message_ids)} changed message IDs.")
@@ -79,7 +82,8 @@ class ChatCommands:
         self.chat_df = pd.concat([self.chat_df[~self.chat_df["message_id"].isin(id_set)], new_chat], ignore_index=True)
         self.reactions_df = pd.concat([self.reactions_df[~self.reactions_df["message_id"].isin(id_set)], new_reactions], ignore_index=True)
         self.users_df = users
-        self.word_stats = WordStats(self.db, self.assets)
+        await asyncio.to_thread(self.word_stats.reload_if_changed)
+        core_utils.release_memory()
 
         log.info("Incremental update finished.")
 
@@ -127,7 +131,7 @@ class ChatCommands:
             available_named_args={"num": ArgType.POSITIVE_INT},
         )
         chat_df, reactions_df, command_args = self.preprocess_input(command_args, EmojiType.ALL)
-        display_count = command_args.named_args["num"] if "num" in command_args.named_args else 3
+        display_count = command_args.named_args.get("num", 3)
 
         shifted_chat_df = stats_utils.filter_by_shifted_time_df(self.chat_df, command_args)
         shifted_reactions_df = stats_utils.filter_by_shifted_time_df(self.reactions_df, command_args)
@@ -695,7 +699,7 @@ class ChatCommands:
         )
         command_args = core_utils.parse_args(self.users_df, command_args)
 
-        command = command_args.named_args["command"] if "command" in command_args.named_args else ""
+        command = command_args.named_args.get("command", "")
         if command != "" and command not in self.command_logger.get_commands():
             command_args.error += f'Command "{command}" does not exist.'
 
@@ -862,7 +866,7 @@ class ChatCommands:
             await core_utils.send_message(update, context, MessageType.TEXT, command_args.error)
             return
 
-        text_filter = command_args.named_args["text"] if "text" in command_args.named_args else None
+        text_filter = command_args.named_args.get("text")
         ngram_num = len(command_args.named_args["text"].split()) if "text" in command_args.named_args else -1
         if "text" in command_args.named_args and ngram_num not in self.word_stats.ngram_range:
             message = f'Text must be within the ngram range of {self.word_stats.ngram_range} and "{command_args.named_args["text"]}" is {ngram_num}-gram.'

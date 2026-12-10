@@ -1,3 +1,6 @@
+import contextlib
+import ctypes
+import gc
 import json
 import locale
 import logging
@@ -619,3 +622,18 @@ def df_to_dict(df: pd.DataFrame, key_col: str, value_col: str, value_type):
     for key, value in zip(df[key_col], df[value_col], strict=False):
         d[key] = value
     return d
+
+
+def release_memory() -> None:
+    """Trigger garbage collection and return unused PyArrow/glibc memory to the OS."""
+    gc.collect()
+    try:
+        import pyarrow as pa
+
+        pa.default_memory_pool().release_unused()
+    except Exception:
+        pass
+
+    if sys.platform == "linux":
+        with contextlib.suppress(OSError):
+            ctypes.CDLL("libc.so.6").malloc_trim(0)

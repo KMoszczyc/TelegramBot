@@ -20,12 +20,24 @@ log = logging.getLogger(__name__)
 
 
 class WordStats:
-    def __init__(self, db, assets):
+    READ_ONLY_COLUMNS = ["timestamp", "final_username", "ngrams"]
+
+    def __init__(self, db, assets, read_only: bool = False):
         self.db = db
         self.assets = assets
+        self.read_only = read_only
         self.ngram_dfs = {}
         self.ngram_range = [1, 2, 3, 4, 5]
+        self._file_mtimes: dict[int, float] = {}
         self.load_ngrams()
+
+    def _load_single_ngram(self, path: str) -> pd.DataFrame:
+        """Load one n-gram parquet file, slimming columns and dtypes when read-only."""
+        if self.read_only:
+            df = pd.read_parquet(path, columns=self.READ_ONLY_COLUMNS)
+            df["final_username"] = df["final_username"].astype("category")
+            return df
+        return pd.read_parquet(path)
 
     def load_ngrams(self):
         if not os.path.exists(CHAT_WORD_STATS_DIR_PATH):
@@ -37,7 +49,35 @@ class WordStats:
             if not os.path.exists(path):
                 continue
 
-            self.ngram_dfs[n] = pd.read_parquet(self.get_ngram_path(n))
+            self.ngram_dfs[n] = self._load_single_ngram(path)
+            self._file_mtimes[n] = os.path.getmtime(path)
+
+        core_utils.release_memory()
+
+    def reload_if_changed(self) -> bool:
+        """Reload only n-gram parquet files whose mtime changed, freeing old frames first."""
+        if self.is_word_stats_update_locked() or not os.path.exists(CHAT_WORD_STATS_DIR_PATH):
+            return False
+
+        reloaded = False
+        for n in self.ngram_range:
+            path = self.get_ngram_path(n)
+            if not os.path.exists(path):
+                continue
+
+            mtime = os.path.getmtime(path)
+            if self._file_mtimes.get(n) == mtime:
+                continue
+
+            # Drop the old DataFrame before loading the replacement to avoid doubling RAM.
+            self.ngram_dfs.pop(n, None)
+            self.ngram_dfs[n] = self._load_single_ngram(path)
+            self._file_mtimes[n] = mtime
+            reloaded = True
+
+        if reloaded:
+            core_utils.release_memory()
+        return reloaded
 
     def do_all_ngram_parquets_exist(self):
         for n in self.ngram_range:
@@ -130,7 +170,7 @@ class WordStats:
         self.ngram_dfs[n].to_parquet(self.get_ngram_path(n))
 
     def wordstats_cmd_handler(self, filtered_ngram_dfs, command_args, text_filter):
-        n = command_args.named_args["ngram"] if "ngram" in command_args.named_args else None
+        n = command_args.named_args.get("ngram")
         exact_match = "exact_match" in command_args.named_args
         groupby_user = "user" in command_args.named_args
         if text_filter is not None and exact_match:
@@ -153,13 +193,14 @@ class WordStats:
             merged_df = pd.concat(filtered_ngram_dfs)
             groupby_cols = ["ngrams"]
 
-        ngram_counts_df = merged_df.groupby(groupby_cols).size().reset_index(name="counts").sort_values(by="counts", ascending=False)
+        ngram_counts_df = (
+            merged_df.groupby(groupby_cols, observed=True).size().reset_index(name="counts").sort_values(by="counts", ascending=False)
+        )
         return self.display_ngram_counts(command_args, ngram_counts_df, groupby_cols)
 
     def decode_diacritic_accents(self, dfs):
         for n, df in dfs.items():
-            df["ngrams"] = df["ngrams"].apply(stats_utils.remove_diactric_accents)
-            dfs[n] = df
+            dfs[n] = df.assign(ngrams=df["ngrams"].apply(stats_utils.remove_diactric_accents))
         return dfs
 
     def display_ngram_counts(self, command_args, df, groupby_cols):
@@ -203,7 +244,7 @@ class WordStats:
         return f"{(word_count / total_word_count * 1000):.2f} ‰"
 
     def user_word_counts(self, df):
-        counts_df = df.groupby("final_username")["ngrams"].size().reset_index(name="counts")
+        counts_df = df.groupby("final_username", observed=True)["ngrams"].size().reset_index(name="counts")
         return dict(zip(counts_df["final_username"], counts_df["counts"], strict=False))
 
     def stopword_filter(self, text, n):
