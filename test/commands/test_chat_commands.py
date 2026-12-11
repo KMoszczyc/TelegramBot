@@ -432,6 +432,31 @@ async def test_chart_commands_send_image(mocker, chat_commands, update, context,
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "method_name",
+    [
+        pytest.param("cmd_funchart", id="funchart"),
+        pytest.param("cmd_spamchart", id="spamchart"),
+        pytest.param("cmd_likechart", id="likechart"),
+        pytest.param("cmd_monologuechart", id="monologuechart"),
+        pytest.param("cmd_command_usage_chart", id="command_usage_chart"),
+    ],
+)
+async def test_chart_commands_empty_data_send_no_data_error(mocker, chat_commands, update, context, method_name):
+    mocker.patch("src.commands.chat_commands.charts.generate_plot", return_value=None)
+    if method_name == "cmd_monologuechart":
+        mocker.patch.object(
+            chat_commands,
+            "calculate_monologue_index_metric_periodized",
+            return_value=pd.DataFrame(columns=["period", "final_username", "monologue_index_periodized", "monologue_index_acc"]),
+        )
+
+    await getattr(chat_commands, method_name)(update, context)
+
+    assert sent_text(context) == ErrorMessage.NO_DATA_FOR_PERIOD
+
+
+@pytest.mark.asyncio
 async def test_cmd_monologuechart_sends_image(mocker, chat_commands, update, context):
     mocker.patch("src.commands.chat_commands.charts.generate_plot", return_value="/fake/chart.png")
     mock_send = mocker.patch("src.commands.chat_commands.core_utils.send_message", new_callable=AsyncMock)

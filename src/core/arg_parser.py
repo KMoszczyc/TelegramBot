@@ -50,7 +50,7 @@ class ArgParser:
 
     @staticmethod
     def handle_args(users_df: pd.DataFrame, command_args_ref: CommandArgs):
-        """Handle optional arguments like Period or User."""
+        """Handle required and optional positional arguments without clobbering prior matches."""
         if len(command_args_ref.args) == 0:
             command_args = copy.deepcopy(command_args_ref)
             for i, arg_type in enumerate(command_args.expected_args):
@@ -59,34 +59,42 @@ class ArgParser:
             return command_args
 
         command_args = copy.deepcopy(command_args_ref)
-        successes = []
-        expected_args = command_args.expected_args.copy()
-        for i, arg_type in enumerate(expected_args):
+        matched_indices: set[int] = set()
+        optional_errors_by_idx: dict[int, list[str]] = {}
+        for i, arg_type in enumerate(command_args.expected_args):
             if not command_args.optional[i]:
                 if i >= len(command_args.args):
                     command_args.errors.append(f"Missing required argument: {arg_type.value}")
                     continue
-                arg = " ".join(command_args.args[i:]) if arg_type == ArgType.TEXT_MULTISPACED else command_args.args[i]
+                if arg_type == ArgType.TEXT_MULTISPACED:
+                    arg = " ".join(command_args.args[i:])
+                    matched_indices.update(range(i, len(command_args.args)))
+                else:
+                    arg = command_args.args[i]
+                    matched_indices.add(i)
                 _, command_args = ArgParser.parse_arg(users_df, command_args, arg, arg_type, is_optional=False)
                 continue
 
-            if sum(successes) == len(command_args.args):
+            if len(matched_indices) == len(command_args.args):
                 continue
 
-            # handle optional arg
-            for arg in command_args.args:
-                _, command_args = ArgParser.parse_arg(users_df, command_args, arg, arg_type, is_optional=True)
-                if command_args.optional_errors[-1] != "":
-                    successes.append(False)
-                else:
-                    successes.append(True)
+            for idx, arg in enumerate(command_args.args):
+                if idx in matched_indices:
+                    continue
+                _, candidate = ArgParser.parse_arg(users_df, command_args, arg, arg_type, is_optional=True)
+                err = candidate.optional_errors[-1]
+                if err == "":
+                    command_args = candidate
+                    matched_indices.add(idx)
+                    break
+                command_args.optional_errors.append(err)
+                optional_errors_by_idx.setdefault(idx, []).append(err)
 
-        if not any(successes):
-            log.info("None optional args were parsed successfully, despite there being an argument send by user.")
-            command_args.errors.extend(command_args.optional_errors)
-            return command_args
+        unmatched = [idx for idx in range(len(command_args.args)) if idx not in matched_indices]
+        if unmatched and not command_args.errors:
+            for idx in unmatched:
+                command_args.errors.extend(optional_errors_by_idx.get(idx, [f"Invalid argument: {command_args.args[idx]}"]))
 
-        log.info("All args were parsed successfully.")
         return command_args
 
     @staticmethod

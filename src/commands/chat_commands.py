@@ -562,6 +562,13 @@ class ChatCommands:
         message = stats_utils.escape_special_characters(text)
         await core_utils.send_message(update, context, MessageType.MARKDOWN_TEXT, message)
 
+    async def _send_chart_or_no_data(self, update: Update, context: ContextTypes.DEFAULT_TYPE, text: str, path: str | None) -> None:
+        """Send a rendered chart image or a no-data notice when no points matched the period."""
+        if path is None:
+            await core_utils.send_message(update, context, MessageType.TEXT, ErrorMessage.NO_DATA_FOR_PERIOD)
+            return
+        await core_utils.send_message(update, context, MessageType.IMAGE, text, path)
+
     async def cmd_funchart(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         command_args = CommandArgs(
             args=context.args,
@@ -580,11 +587,13 @@ class ChatCommands:
         if command_args.user is None:
             users = self.users_df["final_username"].unique()
 
+        if chat_df.empty or reactions_df.empty:
+            await self._send_chart_or_no_data(update, context, text, None)
+            return
+
         fun_ratios = self.calculate_fun_metric_periodized(chat_df, reactions_df, frequency="D")
         path = charts.generate_plot(fun_ratios, users, "final_username", "period", "ratio", text, x_label="time", y_label="funratio daily")
-
-        current_message_type = MessageType.IMAGE
-        await core_utils.send_message(update, context, current_message_type, text, path)
+        await self._send_chart_or_no_data(update, context, text, path)
 
     async def cmd_spamchart(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         command_args = CommandArgs(args=context.args, expected_args=[ArgType.USER, ArgType.PERIOD], optional=[True, True])
@@ -599,16 +608,11 @@ class ChatCommands:
         if command_args.user is None:
             users = self.users_df["final_username"].unique()
 
-        chat_df["period"] = chat_df["timestamp"].dt.to_period("D")
-        message_counts = (
-            chat_df.groupby(["period", "final_username"]).size().unstack(fill_value=0).stack().reset_index(name="message_count")
-        )
+        message_counts = charts.aggregate_daily_counts(chat_df, "final_username", "message_count")
         path = charts.generate_plot(
             message_counts, users, "final_username", "period", "message_count", text, x_label="time", y_label="messages daily"
         )
-
-        current_message_type = MessageType.IMAGE
-        await core_utils.send_message(update, context, current_message_type, text, path)
+        await self._send_chart_or_no_data(update, context, text, path)
 
     async def cmd_monologuechart(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         command_args = CommandArgs(
@@ -632,8 +636,15 @@ class ChatCommands:
 
         # First calculate the metrics and only then filter by time (accumulated metrics need the entire chat history)
         total_monologue_stats_df = self.calculate_monologue_index_metric_periodized(self.chat_df, frequency="D")
-        filtered_monologue_stats_df = stats_utils.filter_by_time_df(total_monologue_stats_df, command_args, time_column="period")
-        filtered_monologue_stats_df["period"] = filtered_monologue_stats_df["period"].dt.to_period("D")
+        filtered_monologue_stats_df = stats_utils.filter_by_time_df(total_monologue_stats_df, command_args, time_column="period").copy()
+        if filtered_monologue_stats_df.empty:
+            await self._send_chart_or_no_data(update, context, text, None)
+            return
+
+        period_series = filtered_monologue_stats_df["period"]
+        if getattr(period_series.dt, "tz", None) is not None:
+            period_series = period_series.dt.tz_localize(None)
+        filtered_monologue_stats_df["period"] = period_series.dt.to_period("D")
         path = charts.generate_plot(
             filtered_monologue_stats_df,
             users,
@@ -645,9 +656,7 @@ class ChatCommands:
             y_label="monologue index",
             chart_type=ChartType.LINE,
         )
-
-        current_message_type = MessageType.IMAGE
-        await core_utils.send_message(update, context, current_message_type, text, path)
+        await self._send_chart_or_no_data(update, context, text, path)
 
     async def cmd_likechart(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         command_args = CommandArgs(args=context.args, expected_args=[ArgType.USER, ArgType.PERIOD], optional=[True, True])
@@ -663,16 +672,11 @@ class ChatCommands:
         if command_args.user is None:
             users = self.users_df["final_username"].unique()
 
-        reactions_df["period"] = reactions_df["timestamp"].dt.to_period("D")
-        reaction_counts = (
-            reactions_df.groupby(["period", "reacted_to_username"]).size().unstack(fill_value=0).stack().reset_index(name="reaction_count")
-        )
+        reaction_counts = charts.aggregate_daily_counts(reactions_df, "reacted_to_username", "reaction_count")
         path = charts.generate_plot(
             reaction_counts, users, "reacted_to_username", "period", "reaction_count", text, x_label="time", y_label="likes received daily"
         )
-
-        current_message_type = MessageType.IMAGE
-        await core_utils.send_message(update, context, current_message_type, text, path)
+        await self._send_chart_or_no_data(update, context, text, path)
 
     async def cmd_command_usage(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         command_args = CommandArgs(args=context.args, expected_args=[ArgType.USER, ArgType.PERIOD], optional=[True, True])
@@ -712,14 +716,11 @@ class ChatCommands:
 
         commands = command_usage_df["command_name"].unique() if command == "" else command
         users = self.users_df["final_username"].unique()
-        command_usage_df["period"] = command_usage_df["timestamp"].dt.to_period("D")
 
         grouping_col = "username" if command != "" else "command_name"
         selected_for_grouping = users if command != "" else commands
 
-        command_usage_counts = (
-            command_usage_df.groupby(["period", grouping_col]).size().unstack(fill_value=0).stack().reset_index(name="command_count")
-        )
+        command_usage_counts = charts.aggregate_daily_counts(command_usage_df, grouping_col, "command_count")
         path = charts.generate_plot(
             command_usage_counts,
             selected_for_grouping,
@@ -730,9 +731,7 @@ class ChatCommands:
             x_label="time",
             y_label="command usage daily",
         )
-
-        current_message_type = MessageType.IMAGE
-        await core_utils.send_message(update, context, current_message_type, text, path)
+        await self._send_chart_or_no_data(update, context, text, path)
 
     async def cmd_relationship_graph(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         command_args = CommandArgs(args=context.args, expected_args=[ArgType.USER, ArgType.PERIOD], optional=[True, True])

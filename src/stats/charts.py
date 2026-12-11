@@ -281,10 +281,7 @@ def create_bidirectional_relationship_graph(reactions_df, col_1, col_2, graph_la
         dx = x2 - x1
         dy = y2 - y1
 
-        if G.has_edge(v, u):
-            sign = 1 if u < v else -1
-        else:
-            sign = 0
+        sign = (1 if u < v else -1) if G.has_edge(v, u) else 0
 
         ox = oy = 0.0
         if sign != 0:
@@ -381,10 +378,30 @@ def create_bidirectional_relationship_graph(reactions_df, col_1, col_2, graph_la
     return path
 
 
+def aggregate_daily_counts(df: pd.DataFrame, grouping_col: str, count_col: str, time_col: str = "timestamp") -> pd.DataFrame:
+    """Aggregate daily row counts per group without mutating the source DataFrame."""
+    if df.empty:
+        return pd.DataFrame(columns=["period", grouping_col, count_col])
+
+    ts = df[time_col]
+    if getattr(ts.dt, "tz", None) is not None:
+        ts = ts.dt.tz_localize(None)
+    period = ts.dt.to_period("D")
+
+    grouped = df.assign(period=period).groupby(["period", grouping_col]).size()
+    if grouped.empty:
+        return pd.DataFrame(columns=["period", grouping_col, count_col])
+    return grouped.unstack(fill_value=0).stack().reset_index(name=count_col)
+
+
 def preprocess_df_for_ploting(df, grouping_col: str, selected_for_grouping: list, x_col: str):
-    filtered_df = df[df[grouping_col].isin(selected_for_grouping)]
-    filtered_df.set_index(x_col, inplace=True)
-    filtered_df.index = filtered_df.index.to_timestamp()
+    """Filter plotting data to selected groups and normalize a PeriodIndex to timestamps."""
+    filtered_df = df[df[grouping_col].isin(selected_for_grouping)].copy()
+    if filtered_df.empty:
+        return filtered_df
+    filtered_df = filtered_df.set_index(x_col)
+    if isinstance(filtered_df.index, pd.PeriodIndex):
+        filtered_df.index = filtered_df.index.to_timestamp()
     return filtered_df
 
 
@@ -398,52 +415,67 @@ def generate_plot(
     x_label="time",
     y_label="value",
     chart_type=ChartType.MIXED,
-):
+) -> str | None:
+    """Render a single-series or grouped chart to a temporary JPEG file, or return None if empty."""
     preprocessed_df = preprocess_df_for_ploting(df, grouping_col, selected_for_grouping, x_col)
+    if preprocessed_df.empty:
+        return None
+
     if len(selected_for_grouping) == 1:
-        generate_mean_plot(preprocessed_df, y_col)
+        fig, ax = generate_mean_plot(preprocessed_df, y_col)
     else:
-        generate_grouped_plot(preprocessed_df, x_col, y_col, grouping_col, chart_type=chart_type)
+        fig, ax = generate_grouped_plot(preprocessed_df, x_col, y_col, grouping_col, chart_type=chart_type)
 
-    plt.title(title)
-    plt.xlabel(x_label)
-    plt.ylabel(y_label)
-    plt.tight_layout()
-    # plt.legend(loc='best')
-    plt.legend(loc="upper left", ncol=5)
+    try:
+        ax.set_title(title)
+        ax.set_xlabel(x_label)
+        ax.set_ylabel(y_label)
+        ax.legend(loc="upper left", ncol=5)
+        fig.tight_layout()
 
-    path = os.path.abspath(os.path.join(TEMP_DIR, stats_utils.generate_random_filename("jpg")))
-    core_utils.create_dir(TEMP_DIR)
-    plt.savefig(path, bbox_inches="tight")
-
-    return path
+        path = os.path.abspath(os.path.join(TEMP_DIR, stats_utils.generate_random_filename("jpg")))
+        core_utils.create_dir(TEMP_DIR)
+        fig.savefig(path, bbox_inches="tight")
+        return path
+    finally:
+        plt.close(fig)
 
 
 def generate_mean_plot(df, y_col):
+    """Plot a single-group series alongside weekly and monthly-end rolling averages."""
+    fig, ax = plt.subplots(figsize=(10, 5))
     cmap = plt.get_cmap("tab10")
-    df.plot(y=y_col, kind="line", figsize=(10, 5), label="value", color=cmap(6))
+    marker = "o" if len(df) == 1 else None
+    df[y_col].plot(ax=ax, kind="line", label="value", color=cmap(6), marker=marker)
 
-    # Generate shifted weekly plot
     weekly_data = df[y_col].resample("W").mean()
-    weekly_data.index = weekly_data.index - pd.offsets.Day(3)
-    weekly_data.plot(kind="line", figsize=(10, 5), label="weekly avg", color=cmap(2))
+    if weekly_data.notna().sum() > 1:
+        weekly_data.index = weekly_data.index - pd.offsets.Day(3)
+        weekly_data.plot(ax=ax, kind="line", label="weekly avg", color=cmap(2))
 
-    # Generate shifted monthly plot, so it shows in the middle of the month on chart
-    monthly_data = df[y_col].resample("M").mean()
-    monthly_data.index = monthly_data.index - pd.offsets.Day(15)
-    monthly_data.plot(kind="line", figsize=(10, 5), label="monthly avg", color=cmap(3))
+    monthly_data = df[y_col].resample("ME").mean()
+    if monthly_data.notna().sum() > 1:
+        monthly_data.index = monthly_data.index - pd.offsets.Day(15)
+        monthly_data.plot(ax=ax, kind="line", label="monthly avg", color=cmap(3))
+
+    return fig, ax
 
 
 def generate_grouped_plot(df, x_col, y_col, grouping_col, chart_type):
+    """Plot multi-group series as stacked daily bars (<=90d) or resampled lines (>90d)."""
     cmap = plt.get_cmap("tab20")
-    days_diff = (max(df.index) - min(df.index)).days
-    if days_diff > 90 or chart_type == ChartType.LINE:  # line chart
-        fig, ax = plt.subplots()
-        for i, (key, grp) in enumerate(df.groupby([grouping_col])):
-            grp = grp[y_col].resample("W").mean() if days_diff > 180 else grp[y_col]
-            ax = grp.plot(ax=ax, kind="line", figsize=(10, 5), label=key[0], color=cmap(i))
-    else:  # stacked bar chart
-        pivot_df = df.pivot_table(index=x_col, columns=grouping_col, values=y_col, fill_value=0)
-        pivot_df.index = pivot_df.index.strftime("%Y-%m-%d")
-        pivot_df.plot(kind="bar", stacked=True, figsize=(10, 7), cmap=cmap)
-        plt.xticks(rotation=70, ha="right", fontsize=6)
+    days_diff = (df.index.max() - df.index.min()).days
+    if days_diff > 90 or chart_type == ChartType.LINE:
+        fig, ax = plt.subplots(figsize=(10, 5))
+        for i, (key, grp) in enumerate(df.groupby(grouping_col)):
+            series = grp[y_col].resample("W").mean() if days_diff > 180 else grp[y_col]
+            series.plot(ax=ax, kind="line", label=key, color=cmap(i % cmap.N))
+        return fig, ax
+
+    pivot_df = df.pivot_table(index=x_col, columns=grouping_col, values=y_col, fill_value=0)
+    pivot_df.index = pivot_df.index.strftime("%Y-%m-%d")
+    fig, ax = plt.subplots(figsize=(10, 7))
+    pivot_df.plot(ax=ax, kind="bar", stacked=True, cmap=cmap)
+    ax.tick_params(axis="x", labelrotation=70, labelsize=6)
+    plt.setp(ax.get_xticklabels(), ha="right")
+    return fig, ax

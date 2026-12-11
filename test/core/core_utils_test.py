@@ -714,3 +714,30 @@ def test_release_memory(monkeypatch, platform, cdll_side_effect, pyarrow_raises,
         libc_mock.malloc_trim.assert_called_once_with(0)
     elif platform != "linux":
         cdll_mock.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("args", "expected_user", "expected_mode", "expected_time", "expect_error"),
+    [
+        pytest.param([], None, PeriodFilterMode.TOTAL, -1, False, id="no_args"),
+        pytest.param(["JohnDoe"], "JohnDoe", PeriodFilterMode.TOTAL, -1, False, id="user_only"),
+        pytest.param(["1y"], None, PeriodFilterMode.YEAR, 1, False, id="period_only"),
+        pytest.param(["JohnDoe", "1y"], "JohnDoe", PeriodFilterMode.YEAR, 1, False, id="user_then_period"),
+        pytest.param(["1y", "JohnDoe"], "JohnDoe", PeriodFilterMode.YEAR, 1, False, id="period_then_user"),
+        pytest.param(["today", "JohnDoe"], "JohnDoe", PeriodFilterMode.TODAY, -1, False, id="today_then_user"),
+        pytest.param(["15-01-2024", "JohnDoe"], "JohnDoe", PeriodFilterMode.DATE, -1, False, id="date_then_user"),
+        pytest.param(["JohnDoe", "badperiod"], "JohnDoe", PeriodFilterMode.TOTAL, -1, True, id="invalid_period_reports_error"),
+        pytest.param(["UnknownUser", "1y"], None, PeriodFilterMode.YEAR, 1, True, id="unknown_user_reports_error"),
+    ],
+)
+def test_arg_parser_optional_user_and_period_order(args, expected_user, expected_mode, expected_time, expect_error):
+    from src.core.arg_parser import ArgParser
+
+    command_args = CommandArgs(args=args, expected_args=[ArgType.USER, ArgType.PERIOD], optional=[True, True])
+    parsed = ArgParser.parse_args(TEST_USERS_DF, command_args)
+
+    assert (parsed.error != "") is expect_error
+    if not expect_error:
+        assert parsed.user == expected_user
+        assert parsed.period_mode == expected_mode
+        assert parsed.period_time == expected_time
