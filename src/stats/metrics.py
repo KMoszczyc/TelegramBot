@@ -55,18 +55,53 @@ def calculate_monologue_index_metric_periodized(chat_df: pd.DataFrame, frequency
 
 
 def calculate_fun_metric_periodized(chat_df: pd.DataFrame, reactions_df: pd.DataFrame, frequency: str = "D") -> pd.DataFrame:
-    """Calculates periodized reaction-to-message ratio per user."""
+    """Calculates periodized reaction-to-message ratio per user, including 0-reaction periods."""
+    columns = ["period", "final_username", "message_count", "reaction_count", "ratio"]
+    if chat_df.empty:
+        return pd.DataFrame(columns=columns)
+
     c_df = chat_df.copy()
-    r_df = reactions_df.copy()
     c_df["period"] = c_df["timestamp"].dt.to_period(frequency)
-    r_df["period"] = r_df["timestamp"].dt.to_period(frequency)
-
     message_counts = c_df.groupby(["period", "final_username"]).size().reset_index(name="message_count")
-    reaction_counts = r_df.groupby(["period", "reacted_to_username"]).size().reset_index(name="reaction_count")
 
-    merged_df = pd.merge(
-        message_counts, reaction_counts, left_on=["period", "final_username"], right_on=["period", "reacted_to_username"], how="inner"
-    ).fillna(0)
+    if reactions_df.empty:
+        merged_df = message_counts.copy()
+        merged_df["reaction_count"] = 0
+    else:
+        r_df = reactions_df.copy()
+        r_df["period"] = r_df["timestamp"].dt.to_period(frequency)
+        reaction_counts = r_df.groupby(["period", "reacted_to_username"]).size().reset_index(name="reaction_count")
+        merged_df = pd.merge(
+            message_counts,
+            reaction_counts,
+            left_on=["period", "final_username"],
+            right_on=["period", "reacted_to_username"],
+            how="left",
+        )
+        merged_df["reaction_count"] = merged_df["reaction_count"].fillna(0)
 
+    merged_df[["message_count", "reaction_count"]] = merged_df[["message_count", "reaction_count"]].astype("int64")
     merged_df["ratio"] = (merged_df["reaction_count"] / merged_df["message_count"]).round(2)
-    return merged_df[["period", "final_username", "ratio"]].sort_values(["period", "ratio"], ascending=[True, False])
+    return merged_df[columns].sort_values(["period", "ratio"], ascending=[True, False])
+
+
+def filter_active_users_by_messages(
+    df: pd.DataFrame,
+    grouping_col: str = "final_username",
+    count_col: str = "message_count",
+    min_floor: int = 10,
+    share: float = 0.005,
+) -> tuple[pd.DataFrame, int]:
+    """Filter out low-activity users below max(min_floor, share * total_messages), with fallback if all fail."""
+    if df.empty or grouping_col not in df.columns or count_col not in df.columns:
+        return df, 0
+
+    user_totals = df.groupby(grouping_col)[count_col].sum()
+    total_messages = int(user_totals.sum())
+    threshold = max(min_floor, int(total_messages * share))
+
+    eligible = user_totals[user_totals >= threshold].index
+    if len(eligible) == 0 or len(eligible) == len(user_totals):
+        return df, 0
+
+    return df[df[grouping_col].isin(eligible)].copy(), threshold

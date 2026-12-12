@@ -590,6 +590,86 @@ async def test_cmd_monologuechart_short_a_still_activates_acc_alongside_all(mock
     mock_plot.assert_called_once()
     assert mock_plot.call_args.args[4] == "monologue_index_acc"
     assert mock_plot.call_args.kwargs["show_all"] is True
+    assert mock_plot.call_args.kwargs["numerator_col"] is None
+    assert mock_plot.call_args.kwargs["denominator_col"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("args", "expect_filtered", "expected_note"),
+    [
+        pytest.param([], True, "≥ 10 msgs", id="default_filters_low_activity"),
+        pytest.param(["--all"], False, None, id="all_flag_bypasses_filter"),
+        pytest.param(["user_c"], False, None, id="explicit_user_bypasses_filter"),
+    ],
+)
+async def test_cmd_funchart_filtering_and_weighted_cols(mocker, chat_commands, update, context, args, expect_filtered, expected_note):
+    context.args = args
+    ts = pd.date_range("2025-01-01", periods=12, freq="1h", tz=TIMEZONE)
+    chat_rows = [
+        (i + 1, ts[i], 111, "user_a", "hi", None, ["👍"] if i == 0 else [], [222] if i == 0 else [], "text") for i in range(12)
+    ] + [(13, ts[0], 333, "user_c", "yo", None, ["👍"], [111], "text")]
+    chat_commands.chat_df = pd.DataFrame(chat_rows, columns=CHAT_COLS)
+    chat_commands.reactions_df = pd.DataFrame(
+        [(1, ts[0], "user_a", "user_c", "hi", "👍"), (13, ts[0], "user_c", "user_a", "yo", "👍")],
+        columns=REACTIONS_COLS,
+    )
+
+    mock_plot = mocker.patch("src.commands.chat_commands.charts.generate_plot", return_value="/fake/chart.png")
+    mocker.patch("src.commands.chat_commands.core_utils.send_message", new_callable=AsyncMock)
+
+    await chat_commands.cmd_funchart(update, context)
+
+    mock_plot.assert_called_once()
+    plotted_df = mock_plot.call_args.args[0]
+    kwargs = mock_plot.call_args.kwargs
+    assert kwargs["y_label"] == "funratio"
+    assert kwargs["numerator_col"] == "reaction_count"
+    assert kwargs["denominator_col"] == "message_count"
+    assert kwargs["filter_note"] == expected_note
+    if expect_filtered:
+        assert set(plotted_df["final_username"].unique()) == {"user_a"}
+    elif "--all" in args:
+        assert set(plotted_df["final_username"].unique()) == {"user_a", "user_c"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("args", "expect_filtered", "expected_note"),
+    [
+        pytest.param([], True, "≥ 10 msgs", id="default_filters_low_activity"),
+        pytest.param(["--all"], False, None, id="all_flag_bypasses_filter"),
+        pytest.param(["user_c"], False, None, id="explicit_user_bypasses_filter"),
+    ],
+)
+async def test_cmd_monologuechart_filtering_title_and_weighted_cols(
+    mocker, chat_commands, update, context, args, expect_filtered, expected_note
+):
+    context.args = args
+    ts = pd.date_range("2025-01-01", periods=12, freq="1h", tz=TIMEZONE)
+    chat_rows = [(i + 1, ts[i], 111, "user_a", "one two three", None, [], [], "text") for i in range(12)] + [
+        (13, ts[0], 333, "user_c", "yo", None, [], [], "text")
+    ]
+    chat_commands.chat_df = pd.DataFrame(chat_rows, columns=CHAT_COLS)
+
+    mock_plot = mocker.patch("src.commands.chat_commands.charts.generate_plot", return_value="/fake/chart.png")
+    mocker.patch("src.commands.chat_commands.core_utils.send_message", new_callable=AsyncMock)
+
+    await chat_commands.cmd_monologuechart(update, context)
+
+    mock_plot.assert_called_once()
+    plotted_df = mock_plot.call_args.args[0]
+    title = mock_plot.call_args.args[5]
+    kwargs = mock_plot.call_args.kwargs
+    assert "Monologue index chart" in title
+    assert "daily" not in title.lower()
+    assert kwargs["numerator_col"] == "word_count"
+    assert kwargs["denominator_col"] == "message_count"
+    assert kwargs["filter_note"] == expected_note
+    if expect_filtered:
+        assert set(plotted_df["final_username"].unique()) == {"user_a"}
+    elif "--all" in args:
+        assert set(plotted_df["final_username"].unique()) == {"user_a", "user_c"}
 
 
 # ---------------------------------------------------------------------------

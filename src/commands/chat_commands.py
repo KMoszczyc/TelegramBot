@@ -602,6 +602,9 @@ class ChatCommands:
         y_label: str,
         metric_kind: MetricKind,
         chart_options: charts.ChartOptions,
+        numerator_col: str | None = None,
+        denominator_col: str | None = None,
+        filter_note: str | None = None,
     ) -> None:
         path = charts.generate_plot(
             df,
@@ -617,6 +620,9 @@ class ChatCommands:
             top_n=chart_options.top_n,
             show_all=chart_options.show_all,
             explicit_top=chart_options.explicit_top,
+            numerator_col=numerator_col,
+            denominator_col=denominator_col,
+            filter_note=filter_note,
         )
         await self._send_chart_or_no_data(update, context, title, path)
 
@@ -649,6 +655,12 @@ class ChatCommands:
             return
 
         fun_ratios = self.calculate_fun_metric_periodized(chat_df, reactions_df, frequency="D")
+        filter_note = None
+        if command_args.user is None and not chart_options.show_all:
+            fun_ratios, min_msg_threshold = stats_metrics.filter_active_users_by_messages(fun_ratios)
+            if min_msg_threshold > 0:
+                filter_note = f"≥ {min_msg_threshold} msgs"
+
         await self._send_generated_chart(
             update,
             context,
@@ -658,9 +670,12 @@ class ChatCommands:
             x_col="period",
             y_col="ratio",
             title=text,
-            y_label="funratio daily",
+            y_label="funratio",
             metric_kind=MetricKind.RATIO,
             chart_options=chart_options,
+            numerator_col="reaction_count",
+            denominator_col="message_count",
+            filter_note=filter_note,
         )
 
     async def cmd_spamchart(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -719,13 +734,14 @@ class ChatCommands:
             await core_utils.send_message(update, context, MessageType.TEXT, opt_error)
             return
 
-        label = "Monologue index chart accumulated" if "acc" in command_args.named_args else "Monologue index chart daily"
+        is_acc = "acc" in command_args.named_args
+        label = "Monologue index chart accumulated" if is_acc else "Monologue index chart"
         text = core_utils.generate_response_headline(command_args, label=label)
 
         users = [command_args.user]
         if command_args.user is None:
             users = self.users_df["final_username"].unique()
-        metric_col = "monologue_index_acc" if "acc" in command_args.named_args else "monologue_index_periodized"
+        metric_col = "monologue_index_acc" if is_acc else "monologue_index_periodized"
 
         # First calculate the metrics and only then filter by time (accumulated metrics need the entire chat history)
         total_monologue_stats_df = self.calculate_monologue_index_metric_periodized(self.chat_df, frequency="D")
@@ -733,6 +749,12 @@ class ChatCommands:
         if filtered_monologue_stats_df.empty:
             await self._send_chart_or_no_data(update, context, text, None)
             return
+
+        filter_note = None
+        if command_args.user is None and not chart_options.show_all:
+            filtered_monologue_stats_df, min_msg_threshold = stats_metrics.filter_active_users_by_messages(filtered_monologue_stats_df)
+            if min_msg_threshold > 0:
+                filter_note = f"≥ {min_msg_threshold} msgs"
 
         period_series = filtered_monologue_stats_df["period"]
         if getattr(period_series.dt, "tz", None) is not None:
@@ -750,6 +772,9 @@ class ChatCommands:
             y_label="monologue index",
             metric_kind=MetricKind.RATIO,
             chart_options=chart_options,
+            numerator_col=None if is_acc else "word_count",
+            denominator_col=None if is_acc else "message_count",
+            filter_note=filter_note,
         )
 
     async def cmd_likechart(self, update: Update, context: ContextTypes.DEFAULT_TYPE):

@@ -295,20 +295,43 @@ def test_resolve_chart_view(view, metric_kind, num_series, show_all, chart_type,
 
 
 @pytest.mark.parametrize(
-    ("values", "metric_kind", "expect_clipped"),
+    ("values", "metric_kind", "expect_clipped", "max_allowed"),
     [
-        pytest.param(pd.Series([0.5, 0.7, 0.8] * 10), MetricKind.RATIO, False, id="normal_ratios"),
-        pytest.param(pd.Series([0.5, 0.7, 0.8] * 10 + [12.0]), MetricKind.RATIO, True, id="extreme_ratio_spike"),
-        pytest.param(pd.Series([10.0, 20.0, 200.0] * 10), MetricKind.COUNT, False, id="counts_never_clipped"),
+        pytest.param(pd.Series([0.5, 0.7, 0.8] * 10), MetricKind.RATIO, False, None, id="normal_ratios"),
+        pytest.param(pd.Series([0.5, 0.7, 0.8] * 10 + [12.0]), MetricKind.RATIO, True, None, id="extreme_ratio_spike"),
+        pytest.param(pd.Series([0.5, 0.7, 0.8] * 19 + [2.5]), MetricKind.RATIO, True, None, id="moderate_p99_spike_clipped"),
+        pytest.param(
+            pd.Series([0.4, 0.5, 0.7, 0.9] * 23 + [0.6, 0.8, 3.5, 4.0, 4.5, 5.0, 5.5, 6.0]),
+            MetricKind.RATIO,
+            True,
+            2.2,
+            id="skewed_spike_weeks_iqr_capped",
+        ),
+        pytest.param(pd.Series([10.0, 20.0, 200.0] * 10), MetricKind.COUNT, False, None, id="counts_never_clipped"),
     ],
 )
-def test_compute_outlier_safe_ylim(values, metric_kind, expect_clipped):
+def test_compute_outlier_safe_ylim(values, metric_kind, expect_clipped, max_allowed):
     ymin, ymax = charts.compute_outlier_safe_ylim(values, metric_kind)
     assert ymin == 0.0
     if expect_clipped:
         assert ymax < float(values.max())
     else:
         assert ymax >= float(values.max())
+    if max_allowed is not None:
+        assert ymax < max_allowed
+
+
+@pytest.mark.parametrize(
+    ("value", "reference", "expected"),
+    [
+        pytest.param(1.5, 1.0, "+50%", id="positive"),
+        pytest.param(0.5, 1.0, "-50%", id="negative"),
+        pytest.param(1.0, 1.0, "0%", id="zero"),
+        pytest.param(1.0, 0.0, None, id="non_positive_ref"),
+    ],
+)
+def test_format_pct_delta(value, reference, expected):
+    assert charts._format_pct_delta(value, reference) == expected
 
 
 @pytest.mark.parametrize(
@@ -329,6 +352,102 @@ def test_plot_clipped_peaks(values, ymax, expect_artists):
         else:
             assert len(ax.lines) == 0
             assert len(ax.texts) == 0
+    finally:
+        plt.close(fig)
+
+
+def test_plot_clipped_peaks_avoids_adjacent_label_overlap():
+    fig, ax = plt.subplots()
+    try:
+        idx = pd.date_range("2026-01-01", periods=30, freq="D")
+        values = [0.5] * 30
+        values[27] = 4.2
+        values[28] = 5.1
+        series = pd.Series(values, index=idx)
+        charts._plot_clipped_peaks(ax, series, ymax=2.0, color="#3FB950", max_annotations=2)
+        assert len(ax.lines) == 1
+        assert len(ax.texts) == 1
+        assert ax.texts[0].get_text() == "5.10"
+    finally:
+        plt.close(fig)
+
+
+def test_weighted_ratio_helpers():
+    dates = pd.to_datetime(["2025-01-05", "2025-01-10", "2025-02-05"])
+    df = pd.DataFrame(
+        [
+            {"period": dates[0], "final_username": "alice", "message_count": 1, "reaction_count": 5, "ratio": 5.0},
+            {"period": dates[1], "final_username": "alice", "message_count": 9, "reaction_count": 0, "ratio": 0.0},
+            {"period": dates[0], "final_username": "bob", "message_count": 10, "reaction_count": 20, "ratio": 2.0},
+            {"period": dates[2], "final_username": "alice", "message_count": 5, "reaction_count": 10, "ratio": 2.0},
+        ]
+    )
+    pre = charts.preprocess_df_for_ploting(df, "final_username", ["alice", "bob"], "period")
+    wide = charts.prepare_wide_time_series(pre, "final_username", "ratio", MetricKind.RATIO)
+    num_wide = charts.prepare_wide_sum(pre, "final_username", "reaction_count", wide.index, wide.columns)
+    den_wide = charts.prepare_wide_sum(pre, "final_username", "message_count", wide.index, wide.columns)
+
+    monthly = charts.resample_weighted_ratio(num_wide, den_wide, "ME")
+    assert monthly.loc[pd.Timestamp("2025-01-31"), "alice"] == pytest.approx(0.5)
+    assert monthly.loc[pd.Timestamp("2025-02-28"), "alice"] == pytest.approx(2.0)
+
+    avgs = charts.compute_group_averages(wide, MetricKind.RATIO, num_wide, den_wide)
+    assert avgs["alice"] == pytest.approx(15 / 15)
+    assert avgs["bob"] == pytest.approx(2.0)
+
+    chat_avg, overall_avg = charts.compute_chat_avg_series(monthly, num_wide, den_wide, "ME")
+    assert chat_avg.loc[pd.Timestamp("2025-01-31")] == pytest.approx(25 / 20)
+    assert overall_avg == pytest.approx(35 / 25)
+
+
+def test_generate_small_multiples_ratio_visuals(tmp_path, monkeypatch):
+    monkeypatch.setattr(charts, "TEMP_DIR", str(tmp_path))
+    plt.close("all")
+
+    dates = pd.date_range("2025-01-01", periods=20, freq="D")
+    rows = []
+    for ts in dates:
+        rows.append((ts.to_period("D"), "alice", 10, 20, 2.0))
+        rows.append((ts.to_period("D"), "bob", 10, 5, 0.5))
+        rows.append((ts.to_period("D"), "carol", 10, 10, 1.0))
+        rows.append((ts.to_period("D"), "dave", 10, 12, 1.2))
+    df = pd.DataFrame(rows, columns=["period", "final_username", "message_count", "reaction_count", "ratio"])
+
+    pre = charts.preprocess_df_for_ploting(df, "final_username", ["alice", "bob", "carol", "dave"], "period")
+    wide = charts.prepare_wide_time_series(pre, "final_username", "ratio", MetricKind.RATIO)
+    num_wide = charts.prepare_wide_sum(pre, "final_username", "reaction_count", wide.index, wide.columns)
+    den_wide = charts.prepare_wide_sum(pre, "final_username", "message_count", wide.index, wide.columns)
+
+    fig = charts.generate_small_multiples_plot(
+        wide,
+        "D",
+        "Daily",
+        "Funmeter chart",
+        "time",
+        "funratio",
+        MetricKind.RATIO,
+        top_n=6,
+        show_all=False,
+        explicit_top=False,
+        num_wide=num_wide,
+        den_wide=den_wide,
+        filter_note="≥ 10 msgs",
+    )
+    try:
+        axes = [ax for ax in fig.get_axes() if ax.get_visible()]
+        bar_ax, panel_axes = axes[0], axes[1:]
+        assert len(bar_ax.patches) == 4
+        assert len(bar_ax.lines) == 1
+        assert len(panel_axes) == 4
+        assert panel_axes[0].get_title(loc="left") == "alice · 2.00"
+        assert panel_axes[0].get_title(loc="right") == "+70%"
+        assert panel_axes[-1].get_title(loc="left") == "bob · 0.50"
+        assert panel_axes[-1].get_title(loc="right") == "-57%"
+        assert len(panel_axes[0].collections) == 1
+        for idx, patch in enumerate(bar_ax.patches):
+            assert patch.get_facecolor()[:3] == pytest.approx(plt.matplotlib.colors.to_rgb(chart_theme.get_series_color(idx)))
+        subtitle_texts = [t.get_text() for t in fig.texts]
+        assert any("≥ 10 msgs" in txt and "green/red" not in txt for txt in subtitle_texts)
     finally:
         plt.close(fig)
 

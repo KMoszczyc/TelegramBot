@@ -508,6 +508,79 @@ def resample_wide_series(
     return mean_df, min_df, max_df
 
 
+def prepare_wide_sum(
+    preprocessed_df: pd.DataFrame,
+    grouping_col: str,
+    value_col: str,
+    index: pd.DatetimeIndex,
+    columns: pd.Index,
+) -> pd.DataFrame:
+    """Pivot a count/sum column onto the same wide DatetimeIndex and group columns as wide_df."""
+    wide = preprocessed_df.pivot_table(
+        index=preprocessed_df.index,
+        columns=grouping_col,
+        values=value_col,
+        aggfunc="sum",
+    )
+    wide.index = pd.to_datetime(wide.index)
+    if getattr(wide.index, "tz", None) is not None:
+        wide.index = wide.index.tz_localize(None)
+    wide = wide.sort_index()
+    return wide.reindex(index=index, columns=columns)
+
+
+def resample_weighted_ratio(num_wide: pd.DataFrame, den_wide: pd.DataFrame, freq: str) -> pd.DataFrame:
+    """Resample ratio series by summing numerator and denominator per bucket before dividing."""
+    if num_wide.empty or den_wide.empty:
+        return pd.DataFrame(index=num_wide.index, columns=num_wide.columns, dtype=float)
+    if freq == "D":
+        num_sum = num_wide
+        den_sum = den_wide
+    else:
+        num_sum = num_wide.resample(freq).sum(min_count=1)
+        den_sum = den_wide.resample(freq).sum(min_count=1)
+    return num_sum.divide(den_sum.where(den_sum > 0))
+
+
+def compute_group_averages(
+    wide_df: pd.DataFrame,
+    metric_kind: MetricKind,
+    num_wide: pd.DataFrame | None = None,
+    den_wide: pd.DataFrame | None = None,
+) -> pd.Series:
+    """Compute per-group overall averages using true weighted sums when numerator/denominator are supplied."""
+    if metric_kind == MetricKind.RATIO and num_wide is not None and den_wide is not None:
+        num_totals = num_wide.sum(axis=0, skipna=True)
+        den_totals = den_wide.sum(axis=0, skipna=True)
+        return num_totals.divide(den_totals.where(den_totals > 0)).reindex(wide_df.columns).fillna(0.0)
+    return wide_df.mean(axis=0, skipna=True).fillna(0.0)
+
+
+def compute_chat_avg_series(
+    mean_df: pd.DataFrame,
+    num_wide: pd.DataFrame | None = None,
+    den_wide: pd.DataFrame | None = None,
+    freq: str = "D",
+) -> tuple[pd.Series, float]:
+    """Compute per-bucket chat-wide ratio series and overall weighted chat average."""
+    if num_wide is not None and den_wide is not None and not num_wide.empty and not den_wide.empty:
+        num_bucketed = num_wide if freq == "D" else num_wide.resample(freq).sum(min_count=1)
+        den_bucketed = den_wide if freq == "D" else den_wide.resample(freq).sum(min_count=1)
+        total_num = num_bucketed.sum(axis=1, min_count=1)
+        total_den = den_bucketed.sum(axis=1, min_count=1)
+        chat_avg = total_num.divide(total_den.where(total_den > 0)).reindex(mean_df.index)
+
+        total_num_all = float(num_wide.sum(axis=0, skipna=True).sum())
+        total_den_all = float(den_wide.sum(axis=0, skipna=True).sum())
+        overall_avg = total_num_all / total_den_all if total_den_all > 0 else 0.0
+        return chat_avg, overall_avg
+
+    chat_avg = mean_df.mean(axis=1, skipna=True)
+    stacked = mean_df.stack().dropna()
+    overall_avg = float(stacked.mean()) if not stacked.empty else 0.0
+    return chat_avg, overall_avg
+
+
 def select_top_groups(
     wide_df: pd.DataFrame,
     top_n: int,
@@ -515,12 +588,18 @@ def select_top_groups(
     metric_kind: MetricKind,
     *,
     combine_others: bool = True,
+    group_scores: pd.Series | None = None,
 ) -> pd.DataFrame:
     """Sort groups descending by activity/average and optionally collapse tail into 'Others'."""
     if wide_df.empty:
         return wide_df.copy()
 
-    scores = wide_df.fillna(0.0).sum(axis=0) if metric_kind == MetricKind.COUNT else wide_df.mean(axis=0, skipna=True).fillna(0.0)
+    if group_scores is not None:
+        scores = group_scores.reindex(wide_df.columns).fillna(0.0)
+    elif metric_kind == MetricKind.COUNT:
+        scores = wide_df.fillna(0.0).sum(axis=0)
+    else:
+        scores = wide_df.mean(axis=0, skipna=True).fillna(0.0)
 
     ordered_cols = list(scores.sort_values(ascending=False).index)
     sorted_df = wide_df[ordered_cols]
@@ -563,7 +642,7 @@ def resolve_chart_view(
 
 
 def compute_outlier_safe_ylim(values: pd.Series, metric_kind: MetricKind) -> tuple[float, float]:
-    """Compute y-axis limits that prevent extreme single-day ratio spikes from flattening trends."""
+    """Compute y-axis limits that prevent extreme ratio spikes from flattening typical trends."""
     finite = values.dropna().to_numpy(dtype=float)
     finite = finite[np.isfinite(finite)]
     if finite.size == 0:
@@ -573,12 +652,17 @@ def compute_outlier_safe_ylim(values: pd.Series, metric_kind: MetricKind) -> tup
     max_val = float(np.max(finite))
     ymin = 0.0 if min_val >= 0 else min_val * 1.12
 
-    if metric_kind == MetricKind.RATIO and finite.size >= 20:
-        p95 = float(np.percentile(finite, 95))
-        p99 = float(np.percentile(finite, 99))
-        if p95 > 0 and max_val > 2.2 * p95:
-            ymax = min(max_val * 1.05, max(p95 * 1.45, p99 * 1.15))
-            return ymin, max(ymax, 0.1)
+    if metric_kind == MetricKind.RATIO and finite.size >= 10:
+        p25, p50, p75, p90, p95 = (float(x) for x in np.percentile(finite, [25, 50, 75, 90, 95]))
+        iqr = p75 - p25
+        pct_cap = max(p95 * 1.18, p90 * 1.35)
+        if iqr > 0 or p75 > 0:
+            tukey_cap = p75 + 2.0 * iqr if iqr > 0 else pct_cap
+            cap = min(pct_cap, max(tukey_cap, p75 * 1.5, p50 * 2.5))
+        else:
+            cap = pct_cap
+        if cap > 0 and max_val > cap * 1.08:
+            return ymin, max(cap, 0.1)
 
     ymax = max_val * 1.12 if max_val > 0 else 1.0
     return ymin, ymax
@@ -596,8 +680,15 @@ def _plot_isolated_markers(ax, series: pd.Series, color: str, markersize: float 
         ax.plot(isolated.index, isolated.values, linestyle="None", marker="o", markersize=markersize, color=color, zorder=4)
 
 
-def _plot_clipped_peaks(ax, series: pd.Series, ymax: float, color: str, max_annotations: int = 2) -> None:
-    """Mark points exceeding ymax with upward triangles and value labels so clipped spikes remain visible."""
+def _plot_clipped_peaks(
+    ax,
+    series: pd.Series,
+    ymax: float,
+    color: str,
+    max_annotations: int = 2,
+    min_x_spacing_frac: float = 0.18,
+) -> None:
+    """Mark points exceeding ymax with upward triangles and spaced value labels so clipped spikes remain readable."""
     valid = series.dropna()
     clipped = valid[valid > ymax]
     if clipped.empty:
@@ -614,8 +705,20 @@ def _plot_clipped_peaks(ax, series: pd.Series, ymax: float, color: str, max_anno
         zorder=5,
     )
 
+    x_nums = mdates.date2num(series.index) if len(series.index) > 0 else np.array([0.0])
+    x_span = float(np.max(x_nums) - np.min(x_nums))
+    min_x_dist = min_x_spacing_frac * x_span if x_span > 0 else 0.0
     midpoint = series.index[len(series.index) // 2] if len(series.index) > 0 else clipped.index[0]
-    for ts, val in clipped.nlargest(max_annotations).items():
+
+    placed_x: list[float] = []
+    for ts, val in clipped.sort_values(ascending=False).items():
+        if len(placed_x) >= max_annotations:
+            break
+        ts_num = float(mdates.date2num(ts))
+        if min_x_dist > 0 and any(abs(ts_num - prev_x) < min_x_dist for prev_x in placed_x):
+            continue
+        placed_x.append(ts_num)
+
         ha = "right" if ts >= midpoint else "left"
         dx = -5 if ha == "right" else 5
         ax.annotate(
@@ -638,6 +741,51 @@ def _apply_single_point_xlim(ax, index: pd.DatetimeIndex) -> None:
         ax.set_xlim(ts - pd.Timedelta(days=1), ts + pd.Timedelta(days=1))
 
 
+def _format_pct_delta(value: float, reference: float) -> str | None:
+    """Format signed percentage difference relative to a positive reference value."""
+    if reference <= 0:
+        return None
+    pct = round(((value - reference) / reference) * 100)
+    return f"+{pct}%" if pct > 0 else f"{pct}%"
+
+
+def _render_ratio_ranking_strip(ax, cols: list, group_avgs: pd.Series, overall_chat_avg: float) -> None:
+    """Render a horizontal ranking bar chart above ratio small multiples for instant cross-user comparison."""
+    values = [float(group_avgs[col]) for col in cols]
+    colors = [chart_theme.get_series_color(idx, str(col)) for idx, col in enumerate(cols)]
+    y_pos = np.arange(len(cols))
+
+    ax.barh(y_pos, values, height=0.66, color=colors, alpha=0.88, edgecolor="none", zorder=3)
+    ax.invert_yaxis()
+    ax.set_yticks(y_pos)
+    ax.set_yticklabels([str(col) for col in cols], fontsize=8.5, fontweight="bold")
+
+    max_ref = max(max(values, default=0.0), overall_chat_avg, 0.1)
+    if overall_chat_avg > 0:
+        ax.axvline(overall_chat_avg, color=chart_theme.AVG_LINE_COLOR, linestyle="--", linewidth=1.2, alpha=0.9, zorder=4)
+        ax.text(
+            overall_chat_avg,
+            1.03,
+            f"chat avg {chart_theme.format_stat_value(overall_chat_avg)}",
+            transform=ax.get_xaxis_transform(),
+            ha="center",
+            va="bottom",
+            fontsize=7.8,
+            color=chart_theme.TEXT_MUTED,
+        )
+
+    pad = max_ref * 0.02
+    for idx, val in enumerate(values):
+        val_str = chart_theme.format_stat_value(val)
+        delta = _format_pct_delta(val, overall_chat_avg)
+        label = f"{val_str} ({delta})" if delta is not None else val_str
+        ax.text(val + pad, idx, label, fontsize=8.2, color=chart_theme.TEXT_PRIMARY, va="center", ha="left", zorder=4)
+
+    ax.set_xlim(0.0, max_ref * 1.28)
+    chart_theme.style_axis(ax, use_date_axis=False, grid_axis="x", tick_labelsize=8)
+    ax.tick_params(axis="y", colors=chart_theme.TEXT_PRIMARY, length=0)
+
+
 def generate_single_series_plot(
     wide_df: pd.DataFrame,
     freq: str,
@@ -646,13 +794,19 @@ def generate_single_series_plot(
     x_label: str,
     y_label: str,
     metric_kind: MetricKind,
+    num_wide: pd.DataFrame | None = None,
+    den_wide: pd.DataFrame | None = None,
 ):
     """Render a dark-themed single-user chart with rolling trend (short) or min-max band (long)."""
     mean_df, min_df, max_df = resample_wide_series(wide_df, freq, metric_kind)
+    if metric_kind == MetricKind.RATIO and num_wide is not None and den_wide is not None:
+        mean_df = resample_weighted_ratio(num_wide, den_wide, freq)
+
     raw_series = wide_df.iloc[:, 0]
     series = mean_df.iloc[:, 0]
 
-    overall_avg = float(raw_series.mean(skipna=True)) if not raw_series.dropna().empty else 0.0
+    group_avgs = compute_group_averages(wide_df, metric_kind, num_wide, den_wide)
+    overall_avg = float(group_avgs.iloc[0]) if not group_avgs.empty else 0.0
     overall_peak = float(raw_series.max(skipna=True)) if not raw_series.dropna().empty else 0.0
 
     fig, ax = plt.subplots(figsize=(10.5, 5.2))
@@ -744,7 +898,10 @@ def generate_single_series_plot(
     if freq != "D" and max_df is not None and metric_kind == MetricKind.COUNT:
         peak_band = float(max_df.iloc[:, 0].max(skipna=True))
         ymax = max(ymax, peak_band * 1.12)
-    ax.set_ylim(ymin, max(ymax, 0.1))
+    ymax = max(ymax, 0.1)
+    ax.set_ylim(ymin, ymax)
+    if metric_kind == MetricKind.RATIO:
+        _plot_clipped_peaks(ax, series, ymax, chart_theme.SINGLE_SERIES_COLOR)
 
     chart_theme.style_axis(ax, x_label=x_label, y_label=y_label, use_date_axis=True, grid_axis="y")
 
@@ -823,8 +980,11 @@ def generate_small_multiples_plot(
     top_n: int,
     show_all: bool,
     explicit_top: bool,
+    num_wide: pd.DataFrame | None = None,
+    den_wide: pd.DataFrame | None = None,
+    filter_note: str | None = None,
 ):
-    """Render a Small Multiples grid with metric-smart y-scaling and chat-avg reference for ratios."""
+    """Render Small Multiples with vibrant per-user colors and a top ranking bar strip for ratios."""
     if show_all:
         cap = len(wide_df.columns)
     elif explicit_top:
@@ -832,20 +992,51 @@ def generate_small_multiples_plot(
     else:
         cap = max(top_n, DEFAULT_GRID_MAX_PANELS)
 
-    selected = select_top_groups(wide_df, cap, show_all, metric_kind, combine_others=False)
-    mean_df, _, _ = resample_wide_series(selected, freq, metric_kind)
+    is_ratio = metric_kind == MetricKind.RATIO
+    group_avgs = compute_group_averages(wide_df, metric_kind, num_wide, den_wide)
+    selected = select_top_groups(
+        wide_df,
+        cap,
+        show_all,
+        metric_kind,
+        combine_others=False,
+        group_scores=group_avgs if is_ratio else None,
+    )
+
+    if is_ratio and num_wide is not None and den_wide is not None:
+        mean_df = resample_weighted_ratio(num_wide[selected.columns], den_wide[selected.columns], freq)
+    else:
+        mean_df, _, _ = resample_wide_series(selected, freq, metric_kind)
 
     cols = list(mean_df.columns)
     n_panels = len(cols)
     ncols = 1 if n_panels == 1 else (2 if n_panels <= 10 else 3)
     nrows = math.ceil(n_panels / ncols)
-
     fig_w = ncols * 4.4 + 0.6
-    fig_h = max(4.0, nrows * 2.2 + 1.2)
-    fig, axes = plt.subplots(nrows, ncols, figsize=(fig_w, fig_h), sharex=True, squeeze=False)
 
-    is_ratio = metric_kind == MetricKind.RATIO
-    chat_avg = mean_df.mean(axis=1, skipna=True) if is_ratio else None
+    has_ranking_strip = is_ratio and n_panels > 1
+    if has_ranking_strip:
+        bar_h = max(1.6, n_panels * 0.27 + 0.55)
+        grid_h = nrows * 2.2
+        fig_h = max(4.5, bar_h + grid_h + 1.55)
+        fig = plt.figure(figsize=(fig_w, fig_h))
+        outer_gs = fig.add_gridspec(2, 1, height_ratios=[bar_h, grid_h], hspace=0.12)
+        bar_ax = fig.add_subplot(outer_gs[0])
+        panel_gs = outer_gs[1].subgridspec(nrows, ncols, hspace=0.44, wspace=0.14)
+        axes = np.empty((nrows, ncols), dtype=object)
+        first_ax = None
+        for row_idx in range(nrows):
+            for col_idx in range(ncols):
+                ax = fig.add_subplot(panel_gs[row_idx, col_idx], sharex=first_ax)
+                if first_ax is None:
+                    first_ax = ax
+                axes[row_idx][col_idx] = ax
+    else:
+        fig_h = max(4.0, nrows * 2.2 + 1.2)
+        fig, axes = plt.subplots(nrows, ncols, figsize=(fig_w, fig_h), sharex=True, squeeze=False)
+        bar_ax = None
+
+    chat_avg, overall_chat_avg = compute_chat_avg_series(mean_df, num_wide, den_wide, freq) if is_ratio else (None, 0.0)
     shared_ylim = compute_outlier_safe_ylim(mean_df.stack(), metric_kind) if is_ratio else None
     locator = mdates.AutoDateLocator(minticks=3, maxticks=6)
     formatter = mdates.ConciseDateFormatter(locator)
@@ -855,9 +1046,18 @@ def generate_small_multiples_plot(
         ax = axes[row_idx][col_idx]
         color = chart_theme.get_series_color(idx, str(col))
         series = mean_df[col]
+        col_avg = float(group_avgs[col])
 
         if is_ratio and chat_avg is not None:
-            ax.plot(chat_avg.index, chat_avg.values, color=chart_theme.AVG_LINE_COLOR, linestyle="--", linewidth=1.0, alpha=0.75, zorder=2)
+            ax.plot(
+                chat_avg.index,
+                chat_avg.values,
+                color=chart_theme.AVG_LINE_COLOR,
+                linestyle="--",
+                linewidth=1.05,
+                alpha=0.80,
+                zorder=2,
+            )
 
         ax.plot(series.index, series.values, color=color, linewidth=1.8, zorder=3)
         valid = series.notna()
@@ -870,39 +1070,49 @@ def generate_small_multiples_plot(
                 interpolate=True,
                 color=color,
                 alpha=0.18,
+                linewidth=0,
                 zorder=1,
             )
         _plot_isolated_markers(ax, series, color, markersize=3.8)
         _apply_single_point_xlim(ax, series.index)
 
-        if shared_ylim is not None:
+        if is_ratio:
+            assert shared_ylim is not None
             ax.set_ylim(*shared_ylim)
             _plot_clipped_peaks(ax, series, shared_ylim[1], color)
+            panel_title = f"{col} · {chart_theme.format_stat_value(col_avg)}"
+            ax.set_title(panel_title, loc="left", fontsize=9.5, fontweight="bold", color=chart_theme.TEXT_PRIMARY, pad=5)
+            delta_text = _format_pct_delta(col_avg, overall_chat_avg)
+            if delta_text is not None:
+                ax.set_title(delta_text, loc="right", fontsize=8.5, color=chart_theme.TEXT_MUTED, pad=5)
         else:
             panel_ylim = compute_outlier_safe_ylim(series, metric_kind)
             ax.set_ylim(*panel_ylim)
+            panel_title = f"{col} · avg {chart_theme.format_stat_value(col_avg)}/d"
+            ax.set_title(panel_title, loc="left", fontsize=9.5, fontweight="bold", color=chart_theme.TEXT_PRIMARY, pad=5)
 
         chart_theme.style_axis(ax, use_date_axis=False, grid_axis="y", tick_labelsize=8)
         ax.xaxis.set_major_locator(locator)
         ax.xaxis.set_major_formatter(formatter)
-
-        col_avg = float(wide_df[col].mean(skipna=True)) if not wide_df[col].dropna().empty else 0.0
-        unit = "/d" if metric_kind == MetricKind.COUNT else ""
-        panel_title = f"{col} · avg {chart_theme.format_stat_value(col_avg)}{unit}"
-        ax.set_title(panel_title, loc="left", fontsize=9.5, fontweight="bold", color=chart_theme.TEXT_PRIMARY, pad=5)
+        if bar_ax is not None and idx + ncols < n_panels:
+            ax.tick_params(labelbottom=False)
 
     for idx in range(n_panels, nrows * ncols):
         row_idx, col_idx = divmod(idx, ncols)
         axes[row_idx][col_idx].set_visible(False)
 
-    fig.supylabel(y_label, color=chart_theme.TEXT_PRIMARY, fontsize=10, x=0.015)
-    fig.supxlabel(x_label, color=chart_theme.TEXT_PRIMARY, fontsize=10, y=0.015)
+    if bar_ax is not None:
+        _render_ratio_ranking_strip(bar_ax, cols, group_avgs, overall_chat_avg)
 
-    scale_note = "shared scale · dashed = chat avg" if is_ratio else "independent y-scale"
-    shown_note = f"{n_panels} of {len(wide_df.columns)}" if n_panels < len(wide_df.columns) else f"{n_panels} active"
+    shown_base = f"{n_panels} of {len(wide_df.columns)}" if n_panels < len(wide_df.columns) else f"{n_panels} active"
+    shown_note = f"{shown_base} ({filter_note})" if filter_note else shown_base
+    if is_ratio:
+        scale_note = f"shared scale · dashed = chat avg ({chart_theme.format_stat_value(overall_chat_avg)})"
+    else:
+        scale_note = "independent y-scale"
     subtitle = f"{freq_label} · Small multiples ({shown_note}) · {scale_note}"
 
-    bottom_margin = max(0.06, 0.45 / fig_h)
+    bottom_margin = max(0.055, 0.45 / fig_h)
     chart_theme.apply_figure_header(
         fig,
         title,
@@ -911,9 +1121,21 @@ def generate_small_multiples_plot(
         left=0.075,
         right=0.98,
         bottom=bottom_margin,
-        extra_top_inches=0.28,
+        extra_top_inches=0.38 if bar_ax is not None else 0.28,
     )
-    fig.subplots_adjust(hspace=0.42, wspace=0.20 if not is_ratio else 0.14)
+
+    if bar_ax is not None:
+        bar_pos = bar_ax.get_position()
+        bar_left = max(bar_pos.x0, 0.18)
+        bar_ax.set_position([bar_left, bar_pos.y0, bar_pos.x1 - bar_left, bar_pos.height])
+        visible_positions = [axes[i // ncols][i % ncols].get_position() for i in range(n_panels)]
+        grid_mid_y = (min(p.y0 for p in visible_positions) + max(p.y1 for p in visible_positions)) / 2
+        fig.text(0.015, grid_mid_y, y_label, color=chart_theme.TEXT_PRIMARY, fontsize=10, rotation=90, va="center", ha="center")
+    else:
+        fig.supylabel(y_label, color=chart_theme.TEXT_PRIMARY, fontsize=10, x=0.015)
+        fig.subplots_adjust(hspace=0.42, wspace=0.20 if not is_ratio else 0.14)
+
+    fig.supxlabel(x_label, color=chart_theme.TEXT_PRIMARY, fontsize=10, y=0.015)
     return fig
 
 
@@ -927,10 +1149,25 @@ def generate_line_plot(
     metric_kind: MetricKind,
     top_n: int,
     show_all: bool,
+    num_wide: pd.DataFrame | None = None,
+    den_wide: pd.DataFrame | None = None,
+    filter_note: str | None = None,
 ):
     """Render a clean multi-series line overlay with top-N filtering and isolated-point markers."""
-    selected = select_top_groups(wide_df, top_n, show_all, metric_kind, combine_others=False)
-    mean_df, _, _ = resample_wide_series(selected, freq, metric_kind)
+    is_ratio = metric_kind == MetricKind.RATIO
+    group_avgs = compute_group_averages(wide_df, metric_kind, num_wide, den_wide)
+    selected = select_top_groups(
+        wide_df,
+        top_n,
+        show_all,
+        metric_kind,
+        combine_others=False,
+        group_scores=group_avgs if is_ratio else None,
+    )
+    if is_ratio and num_wide is not None and den_wide is not None:
+        mean_df = resample_weighted_ratio(num_wide[selected.columns], den_wide[selected.columns], freq)
+    else:
+        mean_df, _, _ = resample_wide_series(selected, freq, metric_kind)
 
     cols = list(mean_df.columns)
     fig, ax = plt.subplots(figsize=(11, 5.6))
@@ -941,7 +1178,7 @@ def generate_line_plot(
     for i, col in enumerate(cols):
         color = chart_theme.get_series_color(i, str(col))
         series = mean_df[col]
-        col_avg = float(wide_df[col].mean(skipna=True)) if not wide_df[col].dropna().empty else 0.0
+        col_avg = float(group_avgs[col])
         label = f"{col} ({chart_theme.format_stat_value(col_avg)}{unit})"
         (line,) = ax.plot(series.index, series.values, color=color, linewidth=1.9, alpha=0.92, label=label)
         _plot_isolated_markers(ax, series, color, markersize=4.0)
@@ -951,12 +1188,13 @@ def generate_line_plot(
     _apply_single_point_xlim(ax, mean_df.index)
     ymin, ymax = compute_outlier_safe_ylim(mean_df.stack(), metric_kind)
     ax.set_ylim(ymin, ymax)
-    if metric_kind == MetricKind.RATIO:
+    if is_ratio:
         for i, col in enumerate(cols):
             _plot_clipped_peaks(ax, mean_df[col], ymax, chart_theme.get_series_color(i, str(col)))
 
     chart_theme.style_axis(ax, x_label=x_label, y_label=y_label, use_date_axis=True, grid_axis="y")
-    shown_note = f"All {len(cols)}" if show_all or len(cols) == len(wide_df.columns) else f"Top {len(cols)} of {len(wide_df.columns)}"
+    shown_base = f"All {len(cols)}" if show_all or len(cols) == len(wide_df.columns) else f"Top {len(cols)} of {len(wide_df.columns)}"
+    shown_note = f"{shown_base} ({filter_note})" if filter_note else shown_base
     subtitle = f"{freq_label} · Lines · {shown_note}"
 
     legend_rows = chart_theme.place_top_legend(fig, handles, labels, max_cols=4, has_subtitle=True)
@@ -975,6 +1213,9 @@ def generate_heatmap_plot(
     top_n: int,
     show_all: bool,
     explicit_top: bool,
+    num_wide: pd.DataFrame | None = None,
+    den_wide: pd.DataFrame | None = None,
+    filter_note: str | None = None,
 ):
     """Render a Users x Time heatmap matrix with dark-friendly color scale and avg labels."""
     if show_all:
@@ -984,8 +1225,20 @@ def generate_heatmap_plot(
     else:
         cap = max(top_n, DEFAULT_HEATMAP_MAX_ROWS)
 
-    selected = select_top_groups(wide_df, cap, show_all, metric_kind, combine_others=False)
-    mean_df, _, _ = resample_wide_series(selected, freq, metric_kind)
+    is_ratio = metric_kind == MetricKind.RATIO
+    group_avgs = compute_group_averages(wide_df, metric_kind, num_wide, den_wide)
+    selected = select_top_groups(
+        wide_df,
+        cap,
+        show_all,
+        metric_kind,
+        combine_others=False,
+        group_scores=group_avgs if is_ratio else None,
+    )
+    if is_ratio and num_wide is not None and den_wide is not None:
+        mean_df = resample_weighted_ratio(num_wide[selected.columns], den_wide[selected.columns], freq)
+    else:
+        mean_df, _, _ = resample_wide_series(selected, freq, metric_kind)
 
     cols = list(mean_df.columns)
     data = mean_df.T.to_numpy(dtype=float)
@@ -993,7 +1246,7 @@ def generate_heatmap_plot(
 
     if finite.size == 0:
         vmax = 1.0
-    elif metric_kind == MetricKind.RATIO:
+    elif is_ratio:
         vmax = float(np.percentile(finite, 98))
         if vmax <= 0:
             vmax = float(np.max(finite))
@@ -1009,7 +1262,7 @@ def generate_heatmap_plot(
     im = ax.imshow(data, aspect="auto", interpolation="nearest", cmap=cmap, vmin=0.0, vmax=vmax)
 
     unit = "/d" if metric_kind == MetricKind.COUNT else ""
-    y_labels = [f"{col} ({chart_theme.format_stat_value(float(wide_df[col].mean(skipna=True)))}{unit})" for col in cols]
+    y_labels = [f"{col} ({chart_theme.format_stat_value(float(group_avgs[col]))}{unit})" for col in cols]
     ax.set_yticks(range(len(cols)))
     ax.set_yticklabels(y_labels, fontsize=9)
 
@@ -1027,7 +1280,8 @@ def generate_heatmap_plot(
     cbar.ax.tick_params(colors=chart_theme.TEXT_MUTED, labelsize=8.5)
     cbar.set_label(y_label, color=chart_theme.TEXT_PRIMARY, fontsize=9.5)
 
-    shown_note = f"{len(cols)} of {len(wide_df.columns)}" if len(cols) < len(wide_df.columns) else f"{len(cols)} active"
+    shown_base = f"{len(cols)} of {len(wide_df.columns)}" if len(cols) < len(wide_df.columns) else f"{len(cols)} active"
+    shown_note = f"{shown_base} ({filter_note})" if filter_note else shown_base
     subtitle = f"{freq_label} · Heatmap ({shown_note})"
 
     bottom_margin = max(0.08, 0.55 / fig_h)
@@ -1050,6 +1304,9 @@ def generate_plot(
     top_n: int = DEFAULT_TOP_N,
     show_all: bool = False,
     explicit_top: bool = False,
+    numerator_col: str | None = None,
+    denominator_col: str | None = None,
+    filter_note: str | None = None,
 ) -> str | None:
     """Render a dark-themed single-series or multi-group time-series chart to a PNG file."""
     preprocessed_df = preprocess_df_for_ploting(df, grouping_col, selected_for_grouping, x_col)
@@ -1060,25 +1317,78 @@ def generate_plot(
     if wide_df.empty:
         return None
 
+    num_wide = None
+    den_wide = None
+    if (
+        metric_kind == MetricKind.RATIO
+        and numerator_col
+        and denominator_col
+        and numerator_col in preprocessed_df.columns
+        and denominator_col in preprocessed_df.columns
+    ):
+        num_wide = prepare_wide_sum(preprocessed_df, grouping_col, numerator_col, wide_df.index, wide_df.columns)
+        den_wide = prepare_wide_sum(preprocessed_df, grouping_col, denominator_col, wide_df.index, wide_df.columns)
+
     days_diff = (wide_df.index.max() - wide_df.index.min()).days
     freq, freq_label = determine_bucket_freq(days_diff)
 
     fig = None
     try:
         if len(selected_for_grouping) == 1 or wide_df.shape[1] == 1:
-            fig = generate_single_series_plot(wide_df, freq, freq_label, title, x_label, y_label, metric_kind)
+            fig = generate_single_series_plot(
+                wide_df, freq, freq_label, title, x_label, y_label, metric_kind, num_wide=num_wide, den_wide=den_wide
+            )
         else:
             effective_view = resolve_chart_view(view, metric_kind, wide_df.shape[1], show_all, chart_type=chart_type)
             if effective_view == ChartView.STACKED:
                 fig = generate_stacked_plot(wide_df, freq, freq_label, title, x_label, y_label, top_n, show_all)
             elif effective_view == ChartView.GRID:
                 fig = generate_small_multiples_plot(
-                    wide_df, freq, freq_label, title, x_label, y_label, metric_kind, top_n, show_all, explicit_top
+                    wide_df,
+                    freq,
+                    freq_label,
+                    title,
+                    x_label,
+                    y_label,
+                    metric_kind,
+                    top_n,
+                    show_all,
+                    explicit_top,
+                    num_wide=num_wide,
+                    den_wide=den_wide,
+                    filter_note=filter_note,
                 )
             elif effective_view == ChartView.HEATMAP:
-                fig = generate_heatmap_plot(wide_df, freq, freq_label, title, x_label, y_label, metric_kind, top_n, show_all, explicit_top)
+                fig = generate_heatmap_plot(
+                    wide_df,
+                    freq,
+                    freq_label,
+                    title,
+                    x_label,
+                    y_label,
+                    metric_kind,
+                    top_n,
+                    show_all,
+                    explicit_top,
+                    num_wide=num_wide,
+                    den_wide=den_wide,
+                    filter_note=filter_note,
+                )
             else:
-                fig = generate_line_plot(wide_df, freq, freq_label, title, x_label, y_label, metric_kind, top_n, show_all)
+                fig = generate_line_plot(
+                    wide_df,
+                    freq,
+                    freq_label,
+                    title,
+                    x_label,
+                    y_label,
+                    metric_kind,
+                    top_n,
+                    show_all,
+                    num_wide=num_wide,
+                    den_wide=den_wide,
+                    filter_note=filter_note,
+                )
 
         path = os.path.abspath(os.path.join(TEMP_DIR, stats_utils.generate_random_filename("png")))
         core_utils.create_dir(TEMP_DIR)
