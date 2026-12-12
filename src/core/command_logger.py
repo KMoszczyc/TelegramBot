@@ -55,8 +55,9 @@ class CommandLogger:
         filtered_df = filter_by_time_df(filtered_df, command_args)
         filtered_df["timestamp"] = pd.to_datetime(filtered_df["timestamp"], utc=True).dt.tz_convert(TIMEZONE)
 
-        if command_args.selected_users:
-            filtered_df = filtered_df[filtered_df["username"].isin(command_args.selected_users)]
+        selected_users = command_args.selected_users
+        if isinstance(selected_users, list) and selected_users:
+            filtered_df = filtered_df[filtered_df["username"].isin(selected_users)]
 
         if "command" in command_args.named_args and command_args.named_args["command"]:
             filtered_df = filtered_df[filtered_df["command_name"] == command_args.named_args["command"]]

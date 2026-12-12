@@ -122,3 +122,17 @@ def test_command_logger_preprocess_data_filters_multiple_users():
     filtered = logger.preprocess_data(_users_df(), cmd)
 
     assert list(filtered["username"]) == ["Kamil", "wojea"]
+
+
+@pytest.mark.parametrize(
+    ("obj", "expected"),
+    [
+        pytest.param(CommandArgs(users=["Kamil", "wojea"]), ["Kamil", "wojea"], id="command_args_users"),
+        pytest.param(CommandArgs(user="Kamil"), ["Kamil"], id="command_args_single_user"),
+        pytest.param(CommandArgs(), [], id="command_args_empty"),
+        pytest.param(type("Stub", (), {"user": "wojea"})(), ["wojea"], id="stub_single_user"),
+        pytest.param(type("Stub", (), {"user": None, "users": object()})(), [], id="stub_non_list_users_ignored"),
+    ],
+)
+def test_get_selected_users(obj, expected):
+    assert core_utils.get_selected_users(obj) == expected

@@ -115,8 +115,9 @@ class ChatCommands:
         filtered_chat_df = filtered_chat_df.sort_values(["reactions_num", "timestamp"], ascending=[False, False])
         filtered_chat_df["timestamp"] = filtered_chat_df["timestamp"].dt.tz_convert(TIMEZONE)
 
-        if command_args.selected_users:
-            filtered_chat_df = filtered_chat_df[filtered_chat_df["final_username"].isin(command_args.selected_users)]
+        selected_users = core_utils.get_selected_users(command_args)
+        if selected_users:
+            filtered_chat_df = filtered_chat_df[filtered_chat_df["final_username"].isin(selected_users)]
 
         log.info("Last message:")
         print(filtered_chat_df.tail(1))
@@ -590,8 +591,9 @@ class ChatCommands:
 
     def _resolve_chart_users(self, command_args: CommandArgs) -> tuple[list, bool]:
         """Return explicit user selection (and flag) or fall back to all users."""
-        if command_args.selected_users:
-            return command_args.selected_users, True
+        selected = core_utils.get_selected_users(command_args)
+        if selected:
+            return selected, True
         return self.users_df["final_username"].unique(), False
 
     async def _send_generated_chart(

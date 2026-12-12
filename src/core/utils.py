@@ -531,6 +531,17 @@ def calculate_skewed_probability(value, max_value):
     return (1 - ((value / max_value) ** 0.5)) / 2 if max_value > 0 else 0
 
 
+def get_selected_users(command_args) -> list[str]:
+    """Return explicitly selected users from CommandArgs or compatible test doubles."""
+    users = getattr(command_args, "users", None)
+    if isinstance(users, list) and users:
+        return users
+    user = getattr(command_args, "user", None)
+    if isinstance(user, str) and user:
+        return [user]
+    return []
+
+
 def _format_users_headline(users: list[str], max_listed: int = 4) -> str:
     """Format selected usernames concisely for chart and response headlines."""
     if len(users) <= max_listed:
@@ -541,9 +552,7 @@ def _format_users_headline(users: list[str], max_listed: int = 4) -> str:
 def generate_response_headline(command_args, label, text_before_str="of", text_before_user="for"):
     text = label
     text += f' {text_before_str} "{command_args.string}"' if command_args.string != "" else ""
-    selected_users = getattr(command_args, "selected_users", None)
-    if selected_users is None:
-        selected_users = [command_args.user] if command_args.user is not None else []
+    selected_users = get_selected_users(command_args)
     text += f" {text_before_user} {_format_users_headline(selected_users)}" if selected_users else " "
     text += f" ({generate_period_headline(command_args)}):"
     return text
