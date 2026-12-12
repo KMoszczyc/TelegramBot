@@ -2,3 +2,4 @@
     - date: DD-MM-YYYY, DD-MM-YYYY:HH:MM, DD-MM-YYYY:HH:MM:SS
     - date_range: DD-MM-YYYY;DD-MM-YYYY (and all the possible date combinations)
 - *username*: full or partial username (at least 3 letters have to match)
+- *chart flags*: --view (auto, stacked, grid, line, heatmap; ratios skip stacked), --top (number of top entries, default 6), --all (show all active entries)

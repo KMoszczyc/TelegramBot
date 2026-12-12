@@ -662,6 +662,50 @@ def test_get_bot_commands(tmp_path, file_content, expected_commands):
 
 
 @pytest.mark.parametrize(
+    ("entries", "max_total_chars", "max_commands", "expect_trimmed"),
+    [
+        pytest.param([("cmd1", "short"), ("cmd2", "also short")], 100, 10, False, id="under_budget_unchanged"),
+        pytest.param(
+            [("short", "tiny"), ("long1", "x" * 80), ("long2", "y" * 80)],
+            60,
+            10,
+            True,
+            id="over_budget_trims_only_longest",
+        ),
+        pytest.param(
+            [(f"c{i}", "desc") for i in range(120)],
+            5000,
+            100,
+            False,
+            id="caps_at_max_commands",
+        ),
+    ],
+)
+def test_fit_bot_commands_to_budget(entries, max_total_chars, max_commands, expect_trimmed):
+    from src.core.utils import fit_bot_commands_to_budget
+
+    result = fit_bot_commands_to_budget(entries, max_total_chars=max_total_chars, max_commands=max_commands)
+    assert len(result) <= max_commands
+    total_chars = sum(len(cmd) + len(desc) for cmd, desc in result)
+    assert total_chars <= max_total_chars
+    if expect_trimmed:
+        assert result[0] == ("short", "tiny")
+        assert result[1][1].endswith("…")
+        assert result[2][1].endswith("…")
+    else:
+        assert all(not desc.endswith("…") for _, desc in result)
+
+
+def test_real_commands_txt_within_telegram_budget():
+    from src.core.utils import MAX_BOT_COMMANDS_COUNT, MAX_BOT_COMMANDS_TOTAL_CHARS
+
+    commands = get_bot_commands()
+    assert 0 < len(commands) <= MAX_BOT_COMMANDS_COUNT
+    total_chars = sum(len(c.command) + len(c.description) for c in commands)
+    assert total_chars <= MAX_BOT_COMMANDS_TOTAL_CHARS
+
+
+@pytest.mark.parametrize(
     "chat_id, chat_username, message_id, expected",
     [
         pytest.param(-1002097025658, None, 42, "https://t.me/c/2097025658/42", id="supergroup_id"),

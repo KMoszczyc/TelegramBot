@@ -7,13 +7,13 @@ boczek - username  - nasty epithets about Arnold Boczek, a character from Świat
 bible - (text_filter, --all, --num[int], --count[int]) - just a whole focking bible
 biblestats - show bible data
 commands - username[?], period[?]) - display OzjaszBot's command usage
-commandschart - (--command, --period, --user, --view[auto|stacked|grid|line|heatmap], --top[int], --all) - display OzjaszBot's command usage chart
+commandschart - (--command, --period, --user, --view, --top, --all) - display OzjaszBot's command usage chart
 creditleaderboard - show credit leaderboard
 cwel - reply to someone to cwel them
 displayusers - just display all existing users on the chat and their nicknames
 europejskafirma - text_filter or [regex] - Best of our favourite twitter shitposter @europejskafirma (Jerzy Krajewski)
 fun - (period[?]) fun metric for all users
-funchart - (username[?], period[?], --view[auto|grid|line|heatmap], --top[int], --all) - fun metric chart
+funchart - (username[?], period[?], --view, --top, --all) - fun metric chart
 getcredits - get your daily credits depending on /starababa decision
 gift - (username, amount[int|scientific|all]) give credits to another user; all transfers your full balance.
 guesscapital - (--continent, --difficulty) - guess the capital city from the country flag
@@ -28,8 +28,8 @@ kiepscy - (filter[with & and | operators]) Search Kiepscy episodes either by tit
 kiepscyurl - (number) Get a Kiepscy episode url by the episode number
 koran - (text_filter, --all, --verse[chapter:verse_nr], --num[int], --count[int], --next[int], --prev[int], --chapter) - just a whole focking Koran book
 lastmessages - (username, number[?]) display last x messages from chat history
-likechart - (username[?], period[?], --view[auto|stacked|grid|line|heatmap], --top[int], --all) - display number of reactions received per day per user
-monologuechart - (username[?], period[?], --acc, --view[auto|grid|line|heatmap], --top[int], --all) - calculate monologue index chart
+likechart - (username[?], period[?], --view, --top, --all) - display number of reactions received per day per user
+monologuechart - (username[?], period[?], --acc, --view, --top, --all) - calculate monologue index chart
 ozjasz - text_filter or [regex] - Best of Cyborg aus der Zukunft
 play - (url, --start_time, --duration, --full) play a song from youtube. By default its played to a random video note
 poker - (buy_in[int|scientific|all], --rounds[int], --wait[seconds]) - start Texas Hold'em; typed raises accept scientific notation.
@@ -43,7 +43,7 @@ sadmemes - (username[?], period[?]) top sad memes (images) sorted by a number of
 sadmessages - (username[?], period[?]) top sad messages sorted by a number of reactions, filtered on negative_emojis
 sadrecap - (username[?], period[?], --text[string], --by[hour|day|week|month|year]) - worst/sad reacted message/media per sub-period
 setusername - (new_username) set your new username
-spamchart - (username[?], period[?], --view[auto|stacked|grid|line|heatmap], --top[int], --all) - display number of messages per day per user
+spamchart - (username[?], period[?], --view, --top, --all) - display number of messages per day per user
 starababa - from the current date f.e: 20240709 and your user_id your luck is determined
 steal - (username, amount[int|scientific]) steal credits from another user; all is unsupported, and larger attempts have lower success probability.
 stealgraph - (username[?], period[?], --all_attempts) - Network graph of combined user steal counts in chat.

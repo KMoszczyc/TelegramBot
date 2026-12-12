@@ -46,16 +46,58 @@ def read_str_file(path):
     return lines
 
 
-def get_bot_commands(path=COMMANDS_PATH):
+MAX_BOT_COMMANDS_COUNT = 100
+MAX_BOT_COMMANDS_TOTAL_CHARS = 5000
+
+
+def fit_bot_commands_to_budget(
+    entries: list[tuple[str, str]],
+    max_total_chars: int = MAX_BOT_COMMANDS_TOTAL_CHARS,
+    max_commands: int = MAX_BOT_COMMANDS_COUNT,
+) -> list[tuple[str, str]]:
+    """Enforce Telegram's command count and aggregate character limits by capping only the longest descriptions."""
+    if not entries:
+        return []
+
+    normalized = [(cmd[:32], desc[:256]) for cmd, desc in entries[:max_commands]]
+    if sum(len(cmd) + len(desc) for cmd, desc in normalized) <= max_total_chars:
+        return normalized
+
+    cmd_chars = sum(len(cmd) for cmd, _ in normalized)
+    desc_budget = max(len(normalized), max_total_chars - cmd_chars)
+
+    lo, hi, best_cap = 1, 256, 1
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        if sum(min(len(desc), mid) for _, desc in normalized) <= desc_budget:
+            best_cap = mid
+            lo = mid + 1
+        else:
+            hi = mid - 1
+
+    result = []
+    for cmd, desc in normalized:
+        if len(desc) <= best_cap:
+            result.append((cmd, desc))
+        elif best_cap >= 4:
+            result.append((cmd, desc[: best_cap - 1].rstrip() + "…"))
+        else:
+            result.append((cmd, desc[:best_cap]))
+    return result
+
+
+def get_bot_commands(path=COMMANDS_PATH, max_total_chars: int = MAX_BOT_COMMANDS_TOTAL_CHARS):
     lines = read_str_file(path)
-    commands = []
+    entries = []
     for line in lines:
         line = line.strip()
         if not line or " - " not in line:
             continue
         cmd, desc = line.split(" - ", 1)
-        commands.append(BotCommand(command=cmd.strip().lower()[:32], description=desc.strip()[:256]))
-    return commands
+        entries.append((cmd.strip().lower(), desc.strip()))
+
+    bounded = fit_bot_commands_to_budget(entries, max_total_chars=max_total_chars)
+    return [BotCommand(command=cmd, description=desc) for cmd, desc in bounded]
 
 
 def create_dir(path):
