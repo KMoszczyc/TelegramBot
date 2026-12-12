@@ -10,8 +10,8 @@ import pandas as pd
 import pytest
 
 from src.config.constants import TIMEZONE
-from src.config.enums import ChartType
-from src.stats import charts
+from src.config.enums import ChartType, ChartView, MetricKind
+from src.stats import chart_theme, charts
 
 
 @pytest.mark.parametrize(
@@ -116,3 +116,283 @@ def test_generate_plot_renders_and_closes_figures(tmp_path, monkeypatch, days, u
         assert Path(path).stat().st_size > 0
     else:
         assert path is None
+
+
+@pytest.mark.parametrize(
+    ("raw_title", "expected"),
+    [
+        pytest.param("Spamchart  (total):", "Spamchart (total)", id="double_space_and_colon"),
+        pytest.param("Funmeter chart for Lechu (past 1 years):  ", "Funmeter chart for Lechu (past 1 years)", id="trailing_spaces"),
+        pytest.param("Clean Title", "Clean Title", id="already_clean"),
+    ],
+)
+def test_format_chart_title(raw_title, expected):
+    assert chart_theme.format_chart_title(raw_title) == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        pytest.param(0.0, "0", id="zero"),
+        pytest.param(1e-12, "0", id="near_zero"),
+        pytest.param(0.846, "0.85", id="small_ratio"),
+        pytest.param(42.34, "42.3", id="medium_count"),
+        pytest.param(1234.6, "1,235", id="large_count"),
+    ],
+)
+def test_format_stat_value(value, expected):
+    assert chart_theme.format_stat_value(value) == expected
+
+
+@pytest.mark.parametrize(
+    ("index", "label", "expected"),
+    [
+        pytest.param(0, "Others", chart_theme.OTHERS_COLOR, id="others_always_muted"),
+        pytest.param(0, "Lechu", chart_theme.PALETTE[0], id="first_palette_color"),
+        pytest.param(len(chart_theme.PALETTE) + 2, "Kuba", chart_theme.PALETTE[2], id="wraps_palette"),
+    ],
+)
+def test_get_series_color(index, label, expected):
+    assert chart_theme.get_series_color(index, label) == expected
+
+
+def test_chart_theme_axis_legend_header_and_save(tmp_path):
+    fig, ax = plt.subplots(figsize=(8, 4))
+    dates = pd.date_range("2026-01-01", periods=5, freq="D")
+    (line,) = ax.plot(dates, [1, 2, 3, 2, 1], label="alice")
+    chart_theme.style_axis(ax, x_label="time", y_label="messages", use_date_axis=True, grid_axis="y")
+    rows = chart_theme.place_top_legend(fig, [line], ["alice"], max_cols=4, has_subtitle=True)
+    chart_theme.apply_figure_header(fig, "Spamchart  (total):", "Daily", legend_rows=rows)
+    out_path = str(tmp_path / "theme_test.png")
+    saved = chart_theme.save_figure(fig, out_path)
+    plt.close(fig)
+
+    assert rows == 1
+    assert saved == out_path
+    assert Path(saved).exists()
+    assert Path(saved).stat().st_size > 0
+    assert ax.get_facecolor() != (1.0, 1.0, 1.0, 1.0)
+
+
+@pytest.mark.parametrize(
+    ("named_args", "expected_view", "expected_top", "expected_all", "expected_explicit_top", "expect_err"),
+    [
+        pytest.param({}, ChartView.AUTO, charts.DEFAULT_TOP_N, False, False, False, id="defaults"),
+        pytest.param({"view": "GRID", "top": 4, "all": None}, ChartView.GRID, 4, True, True, False, id="all_flags"),
+        pytest.param({"view": "heatmap"}, ChartView.HEATMAP, charts.DEFAULT_TOP_N, False, False, False, id="heatmap"),
+        pytest.param({"view": "bogus"}, None, None, None, None, True, id="invalid_view"),
+    ],
+)
+def test_parse_chart_options(named_args, expected_view, expected_top, expected_all, expected_explicit_top, expect_err):
+    options, error = charts.parse_chart_options(named_args)
+    if expect_err:
+        assert options is None
+        assert "Invalid --view value" in error
+    else:
+        assert error == ""
+        assert options is not None
+        assert options.view == expected_view
+        assert options.top_n == expected_top
+        assert options.show_all is expected_all
+        assert options.explicit_top is expected_explicit_top
+
+
+@pytest.mark.parametrize(
+    ("days_diff", "expected_freq", "expected_label"),
+    [
+        pytest.param(0, "D", "Daily", id="single_day"),
+        pytest.param(60, "D", "Daily", id="boundary_60d"),
+        pytest.param(61, "W", "Weekly avg", id="boundary_61d"),
+        pytest.param(365, "W", "Weekly avg", id="boundary_365d"),
+        pytest.param(366, "ME", "Monthly avg", id="boundary_366d"),
+        pytest.param(1500, "ME", "Monthly avg", id="multi_year"),
+    ],
+)
+def test_determine_bucket_freq(days_diff, expected_freq, expected_label):
+    assert charts.determine_bucket_freq(days_diff) == (expected_freq, expected_label)
+
+
+@pytest.mark.parametrize(
+    ("metric_kind", "expect_zero_fill"),
+    [
+        pytest.param(MetricKind.COUNT, True, id="count_zero_fills_gaps"),
+        pytest.param(MetricKind.RATIO, False, id="ratio_preserves_nan_gaps"),
+    ],
+)
+def test_prepare_wide_time_series(metric_kind, expect_zero_fill):
+    df = pd.DataFrame(
+        {
+            "period": pd.to_datetime(["2026-01-01", "2026-01-04", "2026-01-01"]),
+            "final_username": ["alice", "alice", "inactive"],
+            "val": [10.0, 20.0, 0.0 if metric_kind == MetricKind.COUNT else float("nan")],
+        }
+    ).set_index("period")
+
+    wide = charts.prepare_wide_time_series(df, "final_username", "val", metric_kind)
+
+    assert list(wide.columns) == ["alice"]
+    if expect_zero_fill:
+        assert len(wide) == 4
+        assert wide.loc[pd.Timestamp("2026-01-02"), "alice"] == 0.0
+    else:
+        assert len(wide) == 2
+        assert wide["alice"].isna().sum() == 0
+
+
+@pytest.mark.parametrize("freq", ["D", "W", "ME"])
+def test_resample_wide_series(freq):
+    idx = pd.date_range("2025-01-01", periods=90, freq="D")
+    wide = pd.DataFrame({"alice": range(90)}, index=idx, dtype=float)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", FutureWarning)
+        mean_df, min_df, max_df = charts.resample_wide_series(wide, freq, MetricKind.COUNT)
+
+    assert not any("'M' is deprecated" in str(w.message) for w in caught)
+    assert not mean_df.empty
+    if freq == "D":
+        assert min_df is None and max_df is None
+    else:
+        assert min_df is not None and max_df is not None
+        assert (max_df["alice"] >= mean_df["alice"]).all()
+        assert (mean_df["alice"] >= min_df["alice"]).all()
+
+
+@pytest.mark.parametrize(
+    ("metric_kind", "top_n", "show_all", "combine_others", "expected_cols"),
+    [
+        pytest.param(MetricKind.COUNT, 2, False, True, ["top1", "top2", "Others"], id="count_top2_others"),
+        pytest.param(MetricKind.COUNT, 2, True, True, ["top1", "top2", "mid", "low"], id="count_show_all"),
+        pytest.param(MetricKind.RATIO, 2, False, True, ["top1", "top2"], id="ratio_no_others"),
+        pytest.param(MetricKind.COUNT, 2, False, False, ["top1", "top2"], id="count_no_others"),
+    ],
+)
+def test_select_top_groups(metric_kind, top_n, show_all, combine_others, expected_cols):
+    idx = pd.date_range("2026-01-01", periods=3, freq="D")
+    wide = pd.DataFrame(
+        {"low": [1.0, 1.0, 1.0], "top1": [10.0, 10.0, 10.0], "mid": [3.0, 3.0, 3.0], "top2": [7.0, 7.0, 7.0]},
+        index=idx,
+    )
+
+    result = charts.select_top_groups(wide, top_n, show_all, metric_kind, combine_others=combine_others)
+    assert list(result.columns) == expected_cols
+
+
+@pytest.mark.parametrize(
+    ("view", "metric_kind", "num_series", "show_all", "chart_type", "expected"),
+    [
+        pytest.param(ChartView.AUTO, MetricKind.COUNT, 12, False, ChartType.MIXED, ChartView.STACKED, id="auto_count_stacked"),
+        pytest.param(ChartView.AUTO, MetricKind.COUNT, 12, True, ChartType.MIXED, ChartView.GRID, id="auto_count_all_grid"),
+        pytest.param(ChartView.AUTO, MetricKind.RATIO, 12, False, ChartType.MIXED, ChartView.GRID, id="auto_ratio_grid"),
+        pytest.param(ChartView.AUTO, MetricKind.RATIO, 3, False, ChartType.MIXED, ChartView.LINE, id="auto_ratio_few_line"),
+        pytest.param(ChartView.STACKED, MetricKind.RATIO, 10, False, ChartType.MIXED, ChartView.GRID, id="ratio_rejects_stacked"),
+        pytest.param(ChartView.HEATMAP, MetricKind.COUNT, 10, False, ChartType.MIXED, ChartView.HEATMAP, id="explicit_heatmap"),
+        pytest.param(ChartView.AUTO, MetricKind.COUNT, 5, False, ChartType.LINE, ChartView.LINE, id="legacy_chart_type_line"),
+    ],
+)
+def test_resolve_chart_view(view, metric_kind, num_series, show_all, chart_type, expected):
+    assert charts.resolve_chart_view(view, metric_kind, num_series, show_all, chart_type=chart_type) == expected
+
+
+@pytest.mark.parametrize(
+    ("values", "metric_kind", "expect_clipped"),
+    [
+        pytest.param(pd.Series([0.5, 0.7, 0.8] * 10), MetricKind.RATIO, False, id="normal_ratios"),
+        pytest.param(pd.Series([0.5, 0.7, 0.8] * 10 + [12.0]), MetricKind.RATIO, True, id="extreme_ratio_spike"),
+        pytest.param(pd.Series([10.0, 20.0, 200.0] * 10), MetricKind.COUNT, False, id="counts_never_clipped"),
+    ],
+)
+def test_compute_outlier_safe_ylim(values, metric_kind, expect_clipped):
+    ymin, ymax = charts.compute_outlier_safe_ylim(values, metric_kind)
+    assert ymin == 0.0
+    if expect_clipped:
+        assert ymax < float(values.max())
+    else:
+        assert ymax >= float(values.max())
+
+
+@pytest.mark.parametrize(
+    ("values", "ymax", "expect_artists"),
+    [
+        pytest.param([0.5, 1.0, 1.8], 2.0, False, id="no_clipped_points"),
+        pytest.param([0.5, 3.5, 4.2, 5.1], 2.0, True, id="clipped_spikes_marked_and_capped"),
+    ],
+)
+def test_plot_clipped_peaks(values, ymax, expect_artists):
+    fig, ax = plt.subplots()
+    try:
+        series = pd.Series(values, index=pd.date_range("2026-01-01", periods=len(values), freq="D"))
+        charts._plot_clipped_peaks(ax, series, ymax=ymax, color="#58A6FF", max_annotations=2)
+        if expect_artists:
+            assert len(ax.lines) == 1
+            assert len(ax.texts) == 2
+        else:
+            assert len(ax.lines) == 0
+            assert len(ax.texts) == 0
+    finally:
+        plt.close(fig)
+
+
+@pytest.mark.parametrize(
+    ("days", "users", "metric_kind", "view", "show_all", "top_n", "explicit_top"),
+    [
+        pytest.param(30, ["alice"], MetricKind.COUNT, ChartView.AUTO, False, 6, False, id="single_count_short"),
+        pytest.param(30, ["alice"], MetricKind.RATIO, ChartView.AUTO, False, 6, False, id="single_ratio_short"),
+        pytest.param(420, ["alice"], MetricKind.COUNT, ChartView.AUTO, False, 6, False, id="single_count_long_minmax"),
+        pytest.param(420, ["alice"], MetricKind.RATIO, ChartView.AUTO, False, 6, False, id="single_ratio_long_minmax"),
+        pytest.param(
+            30, [f"user_{i}" for i in range(10)], MetricKind.COUNT, ChartView.AUTO, False, 6, False, id="multi_count_stacked_bars"
+        ),
+        pytest.param(
+            450, [f"user_{i}" for i in range(10)], MetricKind.COUNT, ChartView.AUTO, False, 6, False, id="multi_count_stacked_area"
+        ),
+        pytest.param(450, [f"user_{i}" for i in range(10)], MetricKind.COUNT, ChartView.AUTO, True, 6, False, id="multi_count_all_grid"),
+        pytest.param(450, [f"user_{i}" for i in range(10)], MetricKind.RATIO, ChartView.AUTO, False, 6, False, id="multi_ratio_grid"),
+        pytest.param(450, [f"user_{i}" for i in range(14)], MetricKind.RATIO, ChartView.LINE, False, 4, True, id="multi_ratio_line_top4"),
+        pytest.param(450, [f"user_{i}" for i in range(10)], MetricKind.COUNT, ChartView.HEATMAP, False, 6, False, id="multi_count_heatmap"),
+        pytest.param(450, [f"user_{i}" for i in range(10)], MetricKind.RATIO, ChartView.HEATMAP, False, 6, False, id="multi_ratio_heatmap"),
+    ],
+)
+def test_generate_plot_views_and_ratios(tmp_path, monkeypatch, days, users, metric_kind, view, show_all, top_n, explicit_top):
+    monkeypatch.setattr(charts, "TEMP_DIR", str(tmp_path))
+    plt.close("all")
+
+    dates = pd.date_range("2025-01-01", periods=days, freq="D")
+    sampled = dates[:: max(1, days // 45)]
+    rows = []
+    for u_idx, user in enumerate(users):
+        if u_idx == len(users) - 1 and len(users) > 2:
+            # Isolated single active day to verify sparse-user marker handling
+            rows.append((sampled[0].to_period("D"), user, 5.0 if metric_kind == MetricKind.RATIO else 4))
+            continue
+        for d_idx, ts in enumerate(sampled):
+            val = float((u_idx + 1) * (1 + (d_idx % 5)))
+            if metric_kind == MetricKind.RATIO and d_idx == 2 and u_idx == 0:
+                val = 15.0  # Extreme outlier spike
+            rows.append((ts.to_period("D"), user, val))
+
+    df = pd.DataFrame(rows, columns=["period", "final_username", "val"])
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", FutureWarning)
+        path = charts.generate_plot(
+            df,
+            users,
+            "final_username",
+            "period",
+            "val",
+            "Test  Chart:",
+            x_label="time",
+            y_label="value",
+            metric_kind=metric_kind,
+            view=view,
+            top_n=top_n,
+            show_all=show_all,
+            explicit_top=explicit_top,
+        )
+
+    assert not any("'M' is deprecated" in str(w.message) for w in caught)
+    assert plt.get_fignums() == []
+    assert path is not None
+    assert path.endswith(".png")
+    assert Path(path).exists()
+    assert Path(path).stat().st_size > 0

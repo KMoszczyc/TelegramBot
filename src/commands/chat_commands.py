@@ -14,7 +14,7 @@ import src.stats.metrics as stats_metrics
 import src.stats.utils as stats_utils
 from src.config.assets import Assets
 from src.config.constants import MAX_CWEL_USAGE_DAILY, MAX_NICKNAMES_NUM, MAX_USERNAME_LENGTH, TIMEZONE
-from src.config.enums import ArgType, ChartType, EmojiType, ErrorMessage, MessageType, PeriodFilterMode, Table
+from src.config.enums import ArgType, EmojiType, ErrorMessage, MessageType, MetricKind, PeriodFilterMode, Table
 from src.config.paths import CHAT_VIDEO_NOTES_DIR_PATH, USERS_PATH
 from src.core.client_api_handler import BOT_ID
 from src.core.command_logger import CommandLogger
@@ -569,16 +569,73 @@ class ChatCommands:
             return
         await core_utils.send_message(update, context, MessageType.IMAGE, text, path)
 
+    @staticmethod
+    def _build_chart_command_args(
+        args,
+        *,
+        expected_args: list[ArgType] | None = None,
+        optional: list[bool] | None = None,
+        extra_named_args: dict[str, ArgType] | None = None,
+        extra_aliases: dict[str, str] | None = None,
+    ) -> CommandArgs:
+        named_args = {"view": ArgType.STRING, "top": ArgType.POSITIVE_INT, "all": ArgType.NONE, **(extra_named_args or {})}
+        aliases = {"v": "view", "t": "top", **(extra_aliases or {})}
+        return CommandArgs(
+            args=args,
+            expected_args=expected_args or [],
+            optional=optional or [],
+            available_named_args=named_args,
+            available_named_args_aliases=aliases,
+        )
+
+    async def _send_generated_chart(
+        self,
+        update: Update,
+        context: ContextTypes.DEFAULT_TYPE,
+        *,
+        df: pd.DataFrame,
+        selected_for_grouping,
+        grouping_col: str,
+        x_col: str,
+        y_col: str,
+        title: str,
+        y_label: str,
+        metric_kind: MetricKind,
+        chart_options: charts.ChartOptions,
+    ) -> None:
+        path = charts.generate_plot(
+            df,
+            selected_for_grouping,
+            grouping_col,
+            x_col,
+            y_col,
+            title,
+            x_label="time",
+            y_label=y_label,
+            metric_kind=metric_kind,
+            view=chart_options.view,
+            top_n=chart_options.top_n,
+            show_all=chart_options.show_all,
+            explicit_top=chart_options.explicit_top,
+        )
+        await self._send_chart_or_no_data(update, context, title, path)
+
     async def cmd_funchart(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        command_args = CommandArgs(
-            args=context.args,
+        command_args = self._build_chart_command_args(
+            context.args,
             expected_args=[ArgType.USER, ArgType.PERIOD],
             optional=[True, True],
-            available_named_args={"acc": ArgType.NONE},
+            extra_named_args={"acc": ArgType.NONE},
+            extra_aliases={"a": "acc"},
         )
         chat_df, reactions_df, command_args = self.preprocess_input(command_args, EmojiType.ALL)
         if command_args.error != "":
             await core_utils.send_message(update, context, MessageType.TEXT, command_args.error)
+            return
+
+        chart_options, opt_error = charts.parse_chart_options(command_args.named_args)
+        if opt_error or chart_options is None:
+            await core_utils.send_message(update, context, MessageType.TEXT, opt_error)
             return
 
         text = core_utils.generate_response_headline(command_args, label="Funmeter chart")
@@ -592,14 +649,35 @@ class ChatCommands:
             return
 
         fun_ratios = self.calculate_fun_metric_periodized(chat_df, reactions_df, frequency="D")
-        path = charts.generate_plot(fun_ratios, users, "final_username", "period", "ratio", text, x_label="time", y_label="funratio daily")
-        await self._send_chart_or_no_data(update, context, text, path)
+        await self._send_generated_chart(
+            update,
+            context,
+            df=fun_ratios,
+            selected_for_grouping=users,
+            grouping_col="final_username",
+            x_col="period",
+            y_col="ratio",
+            title=text,
+            y_label="funratio daily",
+            metric_kind=MetricKind.RATIO,
+            chart_options=chart_options,
+        )
 
     async def cmd_spamchart(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        command_args = CommandArgs(args=context.args, expected_args=[ArgType.USER, ArgType.PERIOD], optional=[True, True])
+        command_args = self._build_chart_command_args(
+            context.args,
+            expected_args=[ArgType.USER, ArgType.PERIOD],
+            optional=[True, True],
+            extra_aliases={"a": "all"},
+        )
         chat_df, reactions_df, command_args = self.preprocess_input(command_args, EmojiType.ALL)
         if command_args.error != "":
             await core_utils.send_message(update, context, MessageType.TEXT, command_args.error)
+            return
+
+        chart_options, opt_error = charts.parse_chart_options(command_args.named_args)
+        if opt_error or chart_options is None:
+            await core_utils.send_message(update, context, MessageType.TEXT, opt_error)
             return
 
         text = core_utils.generate_response_headline(command_args, label="Spamchart")
@@ -609,21 +687,36 @@ class ChatCommands:
             users = self.users_df["final_username"].unique()
 
         message_counts = charts.aggregate_daily_counts(chat_df, "final_username", "message_count")
-        path = charts.generate_plot(
-            message_counts, users, "final_username", "period", "message_count", text, x_label="time", y_label="messages daily"
+        await self._send_generated_chart(
+            update,
+            context,
+            df=message_counts,
+            selected_for_grouping=users,
+            grouping_col="final_username",
+            x_col="period",
+            y_col="message_count",
+            title=text,
+            y_label="messages daily",
+            metric_kind=MetricKind.COUNT,
+            chart_options=chart_options,
         )
-        await self._send_chart_or_no_data(update, context, text, path)
 
     async def cmd_monologuechart(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        command_args = CommandArgs(
-            args=context.args,
+        command_args = self._build_chart_command_args(
+            context.args,
             expected_args=[ArgType.USER, ArgType.PERIOD],
             optional=[True, True],
-            available_named_args={"acc": ArgType.NONE},
+            extra_named_args={"acc": ArgType.NONE},
+            extra_aliases={"a": "acc"},
         )
         chat_df, reactions_df, command_args = self.preprocess_input(command_args, EmojiType.ALL)
         if command_args.error != "":
             await core_utils.send_message(update, context, MessageType.TEXT, command_args.error)
+            return
+
+        chart_options, opt_error = charts.parse_chart_options(command_args.named_args)
+        if opt_error or chart_options is None:
+            await core_utils.send_message(update, context, MessageType.TEXT, opt_error)
             return
 
         label = "Monologue index chart accumulated" if "acc" in command_args.named_args else "Monologue index chart daily"
@@ -645,25 +738,36 @@ class ChatCommands:
         if getattr(period_series.dt, "tz", None) is not None:
             period_series = period_series.dt.tz_localize(None)
         filtered_monologue_stats_df["period"] = period_series.dt.to_period("D")
-        path = charts.generate_plot(
-            filtered_monologue_stats_df,
-            users,
-            "final_username",
-            "period",
-            metric_col,
-            text,
-            x_label="time",
+        await self._send_generated_chart(
+            update,
+            context,
+            df=filtered_monologue_stats_df,
+            selected_for_grouping=users,
+            grouping_col="final_username",
+            x_col="period",
+            y_col=metric_col,
+            title=text,
             y_label="monologue index",
-            chart_type=ChartType.LINE,
+            metric_kind=MetricKind.RATIO,
+            chart_options=chart_options,
         )
-        await self._send_chart_or_no_data(update, context, text, path)
 
     async def cmd_likechart(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        command_args = CommandArgs(args=context.args, expected_args=[ArgType.USER, ArgType.PERIOD], optional=[True, True])
+        command_args = self._build_chart_command_args(
+            context.args,
+            expected_args=[ArgType.USER, ArgType.PERIOD],
+            optional=[True, True],
+            extra_aliases={"a": "all"},
+        )
 
         chat_df, reactions_df, command_args = self.preprocess_input(command_args, EmojiType.ALL)
         if command_args.error != "":
             await core_utils.send_message(update, context, MessageType.TEXT, command_args.error)
+            return
+
+        chart_options, opt_error = charts.parse_chart_options(command_args.named_args)
+        if opt_error or chart_options is None:
+            await core_utils.send_message(update, context, MessageType.TEXT, opt_error)
             return
 
         text = core_utils.generate_response_headline(command_args, label="Likechart")
@@ -673,10 +777,19 @@ class ChatCommands:
             users = self.users_df["final_username"].unique()
 
         reaction_counts = charts.aggregate_daily_counts(reactions_df, "reacted_to_username", "reaction_count")
-        path = charts.generate_plot(
-            reaction_counts, users, "reacted_to_username", "period", "reaction_count", text, x_label="time", y_label="likes received daily"
+        await self._send_generated_chart(
+            update,
+            context,
+            df=reaction_counts,
+            selected_for_grouping=users,
+            grouping_col="reacted_to_username",
+            x_col="period",
+            y_col="reaction_count",
+            title=text,
+            y_label="likes received daily",
+            metric_kind=MetricKind.COUNT,
+            chart_options=chart_options,
         )
-        await self._send_chart_or_no_data(update, context, text, path)
 
     async def cmd_command_usage(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         command_args = CommandArgs(args=context.args, expected_args=[ArgType.USER, ArgType.PERIOD], optional=[True, True])
@@ -698,8 +811,10 @@ class ChatCommands:
         await core_utils.send_message(update, context, MessageType.MARKDOWN_TEXT, message)
 
     async def cmd_command_usage_chart(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        command_args = CommandArgs(
-            args=context.args, available_named_args={"user": ArgType.USER, "period": ArgType.PERIOD, "command": ArgType.STRING}
+        command_args = self._build_chart_command_args(
+            context.args,
+            extra_named_args={"user": ArgType.USER, "period": ArgType.PERIOD, "command": ArgType.STRING},
+            extra_aliases={"u": "user", "p": "period", "c": "command", "a": "all"},
         )
         command_args = core_utils.parse_args(self.users_df, command_args)
 
@@ -709,6 +824,11 @@ class ChatCommands:
 
         if command_args.error != "":
             await core_utils.send_message(update, context, MessageType.TEXT, command_args.error)
+            return
+
+        chart_options, opt_error = charts.parse_chart_options(command_args.named_args)
+        if opt_error or chart_options is None:
+            await core_utils.send_message(update, context, MessageType.TEXT, opt_error)
             return
 
         text = core_utils.generate_response_headline(command_args, label="Command usage chart")
@@ -721,17 +841,19 @@ class ChatCommands:
         selected_for_grouping = users if command != "" else commands
 
         command_usage_counts = charts.aggregate_daily_counts(command_usage_df, grouping_col, "command_count")
-        path = charts.generate_plot(
-            command_usage_counts,
-            selected_for_grouping,
-            grouping_col,
-            "period",
-            "command_count",
-            text,
-            x_label="time",
+        await self._send_generated_chart(
+            update,
+            context,
+            df=command_usage_counts,
+            selected_for_grouping=selected_for_grouping,
+            grouping_col=grouping_col,
+            x_col="period",
+            y_col="command_count",
+            title=text,
             y_label="command usage daily",
+            metric_kind=MetricKind.COUNT,
+            chart_options=chart_options,
         )
-        await self._send_chart_or_no_data(update, context, text, path)
 
     async def cmd_relationship_graph(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         command_args = CommandArgs(args=context.args, expected_args=[ArgType.USER, ArgType.PERIOD], optional=[True, True])

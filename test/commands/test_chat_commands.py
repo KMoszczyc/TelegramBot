@@ -4,7 +4,7 @@ import pandas as pd
 import pytest
 
 from src.commands.chat_commands import ChatCommands
-from src.config.enums import EmojiType, ErrorMessage, MessageType, Table
+from src.config.enums import ChartView, EmojiType, ErrorMessage, MessageType, MetricKind, Table
 from src.models.core.bot_state import BotState
 
 # ---------------------------------------------------------------------------
@@ -523,6 +523,73 @@ async def test_cmd_command_usage_chart_nonexistent_command(mocker, chat_commands
 
     text = sent_text(context)
     assert "does not exist" in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method_name", "expected_metric_kind", "args"),
+    [
+        pytest.param("cmd_spamchart", MetricKind.COUNT, ["--view", "grid", "--top", "4", "--all"], id="spamchart_flags"),
+        pytest.param("cmd_likechart", MetricKind.COUNT, ["-v", "heatmap", "-t", "5", "-a"], id="likechart_short_aliases"),
+        pytest.param("cmd_command_usage_chart", MetricKind.COUNT, ["-v", "line", "--top", "3"], id="commandschart_flags"),
+        pytest.param("cmd_funchart", MetricKind.RATIO, ["--view", "grid", "--all"], id="funchart_flags"),
+        pytest.param("cmd_monologuechart", MetricKind.RATIO, ["-v", "line", "--top", "4"], id="monologuechart_flags"),
+    ],
+)
+async def test_chart_commands_forward_metric_kind_and_options(
+    mocker, chat_commands, update, context, method_name, expected_metric_kind, args
+):
+    context.args = args
+    mock_plot = mocker.patch("src.commands.chat_commands.charts.generate_plot", return_value="/fake/chart.png")
+    mocker.patch("src.commands.chat_commands.core_utils.send_message", new_callable=AsyncMock)
+
+    await getattr(chat_commands, method_name)(update, context)
+
+    mock_plot.assert_called_once()
+    kwargs = mock_plot.call_args.kwargs
+    assert kwargs["metric_kind"] == expected_metric_kind
+    if "--view" in args:
+        assert kwargs["view"] == ChartView(args[args.index("--view") + 1])
+    elif "-v" in args:
+        assert kwargs["view"] == ChartView(args[args.index("-v") + 1])
+    if "--top" in args or "-t" in args:
+        assert kwargs["explicit_top"] is True
+    if "--all" in args or "-a" in args:
+        assert kwargs["show_all"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "method_name",
+    [
+        pytest.param("cmd_funchart", id="funchart"),
+        pytest.param("cmd_spamchart", id="spamchart"),
+        pytest.param("cmd_likechart", id="likechart"),
+        pytest.param("cmd_monologuechart", id="monologuechart"),
+        pytest.param("cmd_command_usage_chart", id="command_usage_chart"),
+    ],
+)
+async def test_chart_commands_invalid_view_returns_error(mocker, chat_commands, update, context, method_name):
+    context.args = ["--view", "bogus"]
+    mock_plot = mocker.patch("src.commands.chat_commands.charts.generate_plot", return_value="/fake/chart.png")
+
+    await getattr(chat_commands, method_name)(update, context)
+
+    mock_plot.assert_not_called()
+    assert "Invalid --view value" in sent_text(context)
+
+
+@pytest.mark.asyncio
+async def test_cmd_monologuechart_short_a_still_activates_acc_alongside_all(mocker, chat_commands, update, context):
+    context.args = ["-a", "--all"]
+    mock_plot = mocker.patch("src.commands.chat_commands.charts.generate_plot", return_value="/fake/chart.png")
+    mocker.patch("src.commands.chat_commands.core_utils.send_message", new_callable=AsyncMock)
+
+    await chat_commands.cmd_monologuechart(update, context)
+
+    mock_plot.assert_called_once()
+    assert mock_plot.call_args.args[4] == "monologue_index_acc"
+    assert mock_plot.call_args.kwargs["show_all"] is True
 
 
 # ---------------------------------------------------------------------------

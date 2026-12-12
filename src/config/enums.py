@@ -90,6 +90,19 @@ class ChartType(Enum):
     MIXED = "mixed"
 
 
+class ChartView(Enum):
+    AUTO = "auto"
+    STACKED = "stacked"
+    GRID = "grid"
+    LINE = "line"
+    HEATMAP = "heatmap"
+
+
+class MetricKind(Enum):
+    COUNT = "count"
+    RATIO = "ratio"
+
+
 class HolyTextType(Enum):
     BIBLE = "bible"
     QURAN = "quran"
