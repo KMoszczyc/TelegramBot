@@ -24,13 +24,15 @@ class CommandArgs:
     period_time: int = -1
     user: str = None
     user_id: str = None
+    users: list[str] = field(default_factory=list)
+    user_ids: list = field(default_factory=list)
     start_dt: datetime = None
     end_dt: datetime = None
     dt: datetime = None
     dt_format: DatetimeFormat = None
     number: int | CreditAmountAll | None = None
     string: str = ""
-    strings: list[str] = field(default_factory=lambda: [])
+    strings: list[str] = field(default_factory=list)
     min_string_length: int = 0
     max_string_length: int = 20
     label: str = ""
@@ -46,3 +48,12 @@ class CommandArgs:
     def __post_init__(self):
         if not self.optional:
             self.optional = [False] * len(self.expected_args)
+
+    @property
+    def selected_users(self) -> list[str]:
+        """Return explicitly selected users, preserving single-user fallback."""
+        if self.users:
+            return self.users
+        if self.user is not None:
+            return [self.user]
+        return []

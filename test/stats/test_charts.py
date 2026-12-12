@@ -6,6 +6,7 @@ import matplotlib
 matplotlib.use("Agg")
 
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -279,19 +280,28 @@ def test_select_top_groups(metric_kind, top_n, show_all, combine_others, expecte
 
 
 @pytest.mark.parametrize(
-    ("view", "metric_kind", "num_series", "show_all", "chart_type", "expected"),
+    ("view", "metric_kind", "num_series", "show_all", "chart_type", "explicit_users", "expected"),
     [
-        pytest.param(ChartView.AUTO, MetricKind.COUNT, 12, False, ChartType.MIXED, ChartView.STACKED, id="auto_count_stacked"),
-        pytest.param(ChartView.AUTO, MetricKind.COUNT, 12, True, ChartType.MIXED, ChartView.GRID, id="auto_count_all_grid"),
-        pytest.param(ChartView.AUTO, MetricKind.RATIO, 12, False, ChartType.MIXED, ChartView.GRID, id="auto_ratio_grid"),
-        pytest.param(ChartView.AUTO, MetricKind.RATIO, 3, False, ChartType.MIXED, ChartView.LINE, id="auto_ratio_few_line"),
-        pytest.param(ChartView.STACKED, MetricKind.RATIO, 10, False, ChartType.MIXED, ChartView.GRID, id="ratio_rejects_stacked"),
-        pytest.param(ChartView.HEATMAP, MetricKind.COUNT, 10, False, ChartType.MIXED, ChartView.HEATMAP, id="explicit_heatmap"),
-        pytest.param(ChartView.AUTO, MetricKind.COUNT, 5, False, ChartType.LINE, ChartView.LINE, id="legacy_chart_type_line"),
+        pytest.param(ChartView.AUTO, MetricKind.COUNT, 12, False, ChartType.MIXED, False, ChartView.STACKED, id="auto_count_stacked"),
+        pytest.param(ChartView.AUTO, MetricKind.COUNT, 12, True, ChartType.MIXED, False, ChartView.GRID, id="auto_count_all_grid"),
+        pytest.param(ChartView.AUTO, MetricKind.COUNT, 3, False, ChartType.MIXED, True, ChartView.LINE, id="explicit_users_count_line"),
+        pytest.param(
+            ChartView.STACKED, MetricKind.COUNT, 3, False, ChartType.MIXED, True, ChartView.STACKED, id="explicit_users_override_stacked"
+        ),
+        pytest.param(ChartView.AUTO, MetricKind.RATIO, 12, False, ChartType.MIXED, False, ChartView.GRID, id="auto_ratio_grid"),
+        pytest.param(ChartView.AUTO, MetricKind.RATIO, 3, False, ChartType.MIXED, True, ChartView.LINE, id="explicit_users_ratio_few_line"),
+        pytest.param(
+            ChartView.AUTO, MetricKind.RATIO, 5, False, ChartType.MIXED, True, ChartView.GRID, id="explicit_users_ratio_many_grid"
+        ),
+        pytest.param(ChartView.STACKED, MetricKind.RATIO, 10, False, ChartType.MIXED, False, ChartView.GRID, id="ratio_rejects_stacked"),
+        pytest.param(ChartView.HEATMAP, MetricKind.COUNT, 10, False, ChartType.MIXED, False, ChartView.HEATMAP, id="explicit_heatmap"),
+        pytest.param(ChartView.AUTO, MetricKind.COUNT, 5, False, ChartType.LINE, False, ChartView.LINE, id="legacy_chart_type_line"),
     ],
 )
-def test_resolve_chart_view(view, metric_kind, num_series, show_all, chart_type, expected):
-    assert charts.resolve_chart_view(view, metric_kind, num_series, show_all, chart_type=chart_type) == expected
+def test_resolve_chart_view(view, metric_kind, num_series, show_all, chart_type, explicit_users, expected):
+    assert (
+        charts.resolve_chart_view(view, metric_kind, num_series, show_all, chart_type=chart_type, explicit_users=explicit_users) == expected
+    )
 
 
 @pytest.mark.parametrize(
@@ -515,3 +525,90 @@ def test_generate_plot_views_and_ratios(tmp_path, monkeypatch, days, users, metr
     assert path.endswith(".png")
     assert Path(path).exists()
     assert Path(path).stat().st_size > 0
+
+
+@pytest.mark.parametrize(
+    ("items", "ncols", "expected"),
+    [
+        pytest.param(["a"], 4, ["a"], id="single_item"),
+        pytest.param(["a", "b", "c", "d"], 4, ["a", "b", "c", "d"], id="one_full_row"),
+        pytest.param(["a", "b", "c", "d", "e"], 4, ["a", "e", "b", "c", "d"], id="five_items_four_cols"),
+        pytest.param(["a", "b", "c", "d", "e", "f", "g"], 4, ["a", "e", "b", "f", "c", "g", "d"], id="seven_items_four_cols"),
+        pytest.param(["a", "b", "c", "d", "e", "f", "g", "h"], 4, ["a", "e", "b", "f", "c", "g", "d", "h"], id="eight_items_four_cols"),
+    ],
+)
+def test_reorder_legend_row_major(items, ncols, expected):
+    assert chart_theme._reorder_legend_row_major(items, ncols) == expected
+
+
+@pytest.mark.parametrize(
+    ("periods", "values", "expected_len", "expect_smoothed"),
+    [
+        pytest.param(2, [[1.0, 5.0]], 2, False, id="too_few_points_passthrough"),
+        pytest.param(4, [[0.0, 10.0, 0.0, 8.0], [2.0, 0.0, 6.0, 1.0]], 25, True, id="pchip_clamped_nonnegative"),
+    ],
+)
+def test_smooth_stacked_curves(periods, values, expected_len, expect_smoothed):
+    index = pd.date_range("2026-01-01", periods=periods, freq="7D")
+    ys = [np.array(v, dtype=float) for v in values]
+
+    out_index, out_ys = charts._smooth_stacked_curves(index, ys, points_per_step=8)
+
+    assert len(out_index) == expected_len
+    assert len(out_ys) == len(ys)
+    for out_y in out_ys:
+        assert len(out_y) == expected_len
+        assert np.all(out_y >= 0.0)
+    if expect_smoothed:
+        assert out_index[0] == index[0]
+        assert out_index[-1] == index[-1]
+        assert out_ys[0][0] == pytest.approx(values[0][0])
+        assert out_ys[0][-1] == pytest.approx(values[0][-1])
+
+
+def test_smooth_stacked_curves_non_increasing_fallback():
+    index = pd.DatetimeIndex(["2026-01-03", "2026-01-01", "2026-01-05"])
+    ys = [np.array([1.0, 2.0, 3.0])]
+
+    out_index, out_ys = charts._smooth_stacked_curves(index, ys)
+
+    assert len(out_index) == 3
+    assert np.array_equal(out_ys[0], ys[0])
+
+
+@pytest.mark.parametrize(
+    ("view", "user_count"),
+    [
+        pytest.param(ChartView.AUTO, 2, id="explicit_2_users_auto_line"),
+        pytest.param(ChartView.STACKED, 8, id="explicit_8_users_stacked_no_others"),
+        pytest.param(ChartView.GRID, 8, id="explicit_8_users_grid"),
+        pytest.param(ChartView.HEATMAP, 8, id="explicit_8_users_heatmap"),
+    ],
+)
+def test_generate_plot_explicit_users_shows_all_selected(tmp_path, monkeypatch, view, user_count):
+    monkeypatch.setattr(charts, "TEMP_DIR", str(tmp_path))
+    plt.close("all")
+
+    users = [f"user_{i}" for i in range(user_count)]
+    dates = pd.date_range("2025-01-01", periods=120, freq="4D")
+    rows = [(ts.to_period("D"), user, i + 1) for ts in dates for i, user in enumerate(users)]
+    df = pd.DataFrame(rows, columns=["period", "final_username", "val"])
+
+    path = charts.generate_plot(
+        df,
+        users,
+        "final_username",
+        "period",
+        "val",
+        "Spamchart for selected:",
+        y_label="messages daily",
+        metric_kind=MetricKind.COUNT,
+        view=view,
+        top_n=3,
+        explicit_users=True,
+    )
+
+    assert path is not None
+    assert Path(path).exists()
+    assert Path(path).stat().st_size > 0
+    assert plt.get_fignums() == []

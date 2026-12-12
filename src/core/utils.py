@@ -303,6 +303,10 @@ def parse_user(users_df, command_args, arg_str):
     return ArgParser.parse_user(users_df, command_args, arg_str)
 
 
+def parse_users(users_df, command_args, arg_str):
+    return ArgParser.parse_users(users_df, command_args, arg_str)
+
+
 def parse_number(command_args, arg_str, positive_only=False):
     return ArgParser.parse_number(command_args, arg_str, positive_only)
 
@@ -527,10 +531,20 @@ def calculate_skewed_probability(value, max_value):
     return (1 - ((value / max_value) ** 0.5)) / 2 if max_value > 0 else 0
 
 
+def _format_users_headline(users: list[str], max_listed: int = 4) -> str:
+    """Format selected usernames concisely for chart and response headlines."""
+    if len(users) <= max_listed:
+        return ", ".join(users)
+    return f"{', '.join(users[:max_listed])} +{len(users) - max_listed}"
+
+
 def generate_response_headline(command_args, label, text_before_str="of", text_before_user="for"):
     text = label
     text += f' {text_before_str} "{command_args.string}"' if command_args.string != "" else ""
-    text += f" {text_before_user} {command_args.user}" if command_args.user is not None else " "
+    selected_users = getattr(command_args, "selected_users", None)
+    if selected_users is None:
+        selected_users = [command_args.user] if command_args.user is not None else []
+    text += f" {text_before_user} {_format_users_headline(selected_users)}" if selected_users else " "
     text += f" ({generate_period_headline(command_args)}):"
     return text
 

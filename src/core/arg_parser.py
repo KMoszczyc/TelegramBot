@@ -103,7 +103,10 @@ class ArgParser:
         quotation_opened = False
         current_spaced_args = []
         for arg in command_args.args:
-            if '"' in arg and not quotation_opened:
+            quote_count = arg.count('"')
+            if not quotation_opened and quote_count >= 2:
+                new_args.append(arg.replace('"', ""))
+            elif '"' in arg and not quotation_opened:
                 quotation_opened = True
                 current_spaced_args.append(arg.replace('"', ""))
             elif '"' in arg and quotation_opened:
@@ -115,8 +118,8 @@ class ArgParser:
                 current_spaced_args.append(arg)
             else:
                 new_args.append(arg)
-        if len(current_spaced_args) == 1:
-            new_args.append(current_spaced_args[0])
+        if current_spaced_args:
+            new_args.append(" ".join(current_spaced_args))
         command_args.args = new_args
 
         return command_args
@@ -152,13 +155,17 @@ class ArgParser:
     @staticmethod
     def parse_arg(
         users_df, command_args_ref, arg_str, arg_type: ArgType, is_optional=False
-    ) -> tuple[str | CreditAmountInput | None, CommandArgs]:
+    ) -> tuple[str | list[str] | CreditAmountInput | None, CommandArgs]:
         command_args = copy.deepcopy(command_args_ref)
         value = None
         error = ""
         match arg_type:
             case ArgType.USER:
                 command_args, error = ArgParser.parse_user(users_df, command_args, arg_str)
+            case ArgType.USERS:
+                command_args, error = ArgParser.parse_users(users_df, command_args, arg_str)
+                if error == "":
+                    value = command_args.users
             case ArgType.PERIOD:
                 command_args, error = ArgParser.parse_period(command_args, arg_str)
             case ArgType.POSITIVE_INT:
@@ -318,27 +325,82 @@ class ArgParser:
         return start_date, end_date, dt_format, error
 
     @staticmethod
+    def _resolve_single_user(users_df: pd.DataFrame, raw_token: str) -> tuple[str | None, object | None, str]:
+        user_str = raw_token.strip().replace("@", "")
+        if user_str == "":
+            return None, None, "User cannot be empty."
+
+        exact_matching_users = users_df[users_df["final_username"].str.lower() == user_str.lower()]
+        partially_matching_users = users_df[users_df["final_username"].str.contains(user_str, case=False, regex=False)]
+
+        if not exact_matching_users.empty:
+            return exact_matching_users.iloc[0]["final_username"], exact_matching_users.index[0], ""
+        if len(user_str) >= 3 and not partially_matching_users.empty:
+            return partially_matching_users.iloc[0]["final_username"], partially_matching_users.index[0], ""
+
+        error = f"User {user_str} doesn't exist and cannot hurt you. Existing users are: {users_df['final_username'].tolist()}"
+        return None, None, error
+
+    @staticmethod
     def parse_user(users_df, command_args, arg_str) -> tuple[CommandArgs, str]:
-        if arg_str == "":
+        username, user_id, error = ArgParser._resolve_single_user(users_df, arg_str)
+        if error:
+            log.error(error)
+            return command_args, error
+
+        command_args.user = username
+        command_args.user_id = user_id
+        return command_args, ""
+
+    @staticmethod
+    def parse_users(users_df: pd.DataFrame, command_args: CommandArgs, arg_str: str) -> tuple[CommandArgs, str]:
+        """Parse one or more comma-separated usernames into CommandArgs.users."""
+        if arg_str.strip() == "":
             error = "User cannot be empty."
             log.error(error)
             return command_args, error
 
-        user_str = arg_str.replace("@", "")
-
-        exact_matching_users = users_df[users_df["final_username"].str.lower() == user_str.lower()]
-        partially_matching_users = users_df[users_df["final_username"].str.contains(user_str, case=False)]
-
-        if not exact_matching_users.empty:
-            command_args.user = exact_matching_users.iloc[0]["final_username"]
-            command_args.user_id = exact_matching_users.index[0]
-        elif len(user_str) >= 3 and not partially_matching_users.empty:
-            command_args.user = partially_matching_users.iloc[0]["final_username"]
-            command_args.user_id = partially_matching_users.index[0]
-        else:
-            error = f"User {user_str} doesn't exist and cannot hurt you. Existing users are: {users_df['final_username'].tolist()}"
+        raw_tokens = [token.strip() for token in arg_str.split(",")]
+        if any(token == "" for token in raw_tokens):
+            error = "User list contains an empty entry."
             log.error(error)
             return command_args, error
+
+        resolved_users: list[str] = []
+        resolved_ids: list = []
+        seen_users: set[str] = set()
+        unknown_tokens: list[str] = []
+        last_error = ""
+
+        for token in raw_tokens:
+            username, user_id, err = ArgParser._resolve_single_user(users_df, token)
+            if err:
+                unknown_tokens.append(token.replace("@", "").strip() or token)
+                last_error = err
+                continue
+            assert username is not None
+            if username not in seen_users:
+                seen_users.add(username)
+                resolved_users.append(username)
+                resolved_ids.append(user_id)
+
+        if unknown_tokens:
+            if len(raw_tokens) == 1:
+                error = last_error
+            else:
+                missing_str = ", ".join(unknown_tokens)
+                error = f"Unknown user(s): {missing_str}. Existing users are: {users_df['final_username'].tolist()}"
+            log.error(error)
+            return command_args, error
+
+        command_args.users = resolved_users
+        command_args.user_ids = resolved_ids
+        if len(resolved_users) == 1:
+            command_args.user = resolved_users[0]
+            command_args.user_id = resolved_ids[0]
+        else:
+            command_args.user = None
+            command_args.user_id = None
 
         return command_args, ""
 

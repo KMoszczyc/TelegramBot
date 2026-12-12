@@ -2,30 +2,30 @@ import math
 
 import matplotlib.dates as mdates
 
-BG_CANVAS = "#1B1F24"
-BG_AXES = "#222831"
-GRID_COLOR = "#343B44"
-SPINE_COLOR = "#4A525A"
-TEXT_PRIMARY = "#E6EDF3"
-TEXT_MUTED = "#9AA4B2"
-OTHERS_COLOR = "#6E7681"
-AVG_LINE_COLOR = "#8B949E"
-SINGLE_SERIES_COLOR = "#58A6FF"
-TREND_ACCENT_COLOR = "#F2CC60"
+BG_CANVAS = "#11161D"
+BG_AXES = "#181E27"
+GRID_COLOR = "#2A3240"
+SPINE_COLOR = "#384152"
+TEXT_PRIMARY = "#F1F5F9"
+TEXT_MUTED = "#94A3B8"
+OTHERS_COLOR = "#64748B"
+AVG_LINE_COLOR = "#94A3B8"
+SINGLE_SERIES_COLOR = "#60A5FA"
+TREND_ACCENT_COLOR = "#FBBF24"
 
 PALETTE = (
-    "#58A6FF",
-    "#FF7B72",
-    "#3FB950",
-    "#F2CC60",
-    "#BC8CFF",
-    "#39C5CF",
-    "#FFA657",
-    "#F778BA",
-    "#79C0FF",
-    "#56D364",
-    "#D29922",
-    "#D2A8FF",
+    "#60A5FA",
+    "#F472B6",
+    "#34D399",
+    "#FBBF24",
+    "#A78BFA",
+    "#2DD4BF",
+    "#FB923C",
+    "#E879F9",
+    "#38BDF8",
+    "#A3E635",
+    "#F87171",
+    "#818CF8",
 )
 
 
@@ -72,15 +72,15 @@ def style_axis(
 
     ax.set_axisbelow(True)
     if grid_axis in ("x", "y", "both"):
-        ax.grid(axis=grid_axis, color=GRID_COLOR, linestyle="--", linewidth=0.7, alpha=0.7)
+        ax.grid(axis=grid_axis, color=GRID_COLOR, linestyle="--", linewidth=0.6, alpha=0.55)
     else:
         ax.grid(False)
 
-    ax.tick_params(axis="both", colors=TEXT_MUTED, labelsize=tick_labelsize, length=4, width=0.8)
+    ax.tick_params(axis="both", colors=TEXT_MUTED, labelsize=tick_labelsize, length=3, width=0.8)
     for label in ax.get_xticklabels() + ax.get_yticklabels():
         label.set_color(TEXT_MUTED)
 
-    if x_label:
+    if x_label and not (use_date_axis and x_label.strip().lower() == "time"):
         ax.set_xlabel(x_label, color=TEXT_PRIMARY, fontsize=10, labelpad=6)
     if y_label:
         ax.set_ylabel(y_label, color=TEXT_PRIMARY, fontsize=10, labelpad=6)
@@ -139,6 +139,14 @@ def apply_figure_header(
     fig.subplots_adjust(left=left, right=right, bottom=bottom, top=top_margin)
 
 
+def _reorder_legend_row_major(items: list, ncols: int) -> list:
+    """Reorder legend items so matplotlib's column-major packing reads left-to-right row-by-row."""
+    if ncols <= 1 or len(items) <= 1:
+        return list(items)
+    nrows = math.ceil(len(items) / ncols)
+    return [items[row * ncols + col] for col in range(ncols) for row in range(nrows) if row * ncols + col < len(items)]
+
+
 def place_top_legend(
     fig,
     handles: list,
@@ -148,30 +156,31 @@ def place_top_legend(
     has_subtitle: bool = True,
     left: float = 0.08,
 ) -> int:
-    """Place a styled dark legend above the plot area and return the number of legend rows."""
+    """Place a frameless, row-major dark legend above the plot area and return the row count."""
     if not handles or not labels:
         return 0
 
     ncols = min(max_cols, len(labels))
     nrows = math.ceil(len(labels) / ncols)
+    ordered_handles = _reorder_legend_row_major(handles, ncols)
+    ordered_labels = _reorder_legend_row_major(labels, ncols)
+
     fig_h = max(fig.get_figheight(), 3.0)
     anchor_inches = 0.70 if has_subtitle else 0.46
     y_anchor = 1.0 - anchor_inches / fig_h
 
     legend = fig.legend(
-        handles,
-        labels,
+        ordered_handles,
+        ordered_labels,
         loc="upper left",
         bbox_to_anchor=(left, y_anchor),
         ncol=ncols,
-        frameon=True,
-        facecolor=BG_AXES,
-        edgecolor=SPINE_COLOR,
-        framealpha=0.95,
+        frameon=False,
         fontsize=8.5,
-        columnspacing=1.2,
-        handlelength=1.8,
-        borderpad=0.45,
+        columnspacing=1.4,
+        handlelength=1.4,
+        handletextpad=0.5,
+        borderpad=0.2,
     )
     for text in legend.get_texts():
         text.set_color(TEXT_PRIMARY)

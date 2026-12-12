@@ -39,6 +39,7 @@ class EmojiType(Enum):
 
 class ArgType(Enum):
     USER = "user"
+    USERS = "users"
     PERIOD = "period"
     TEXT = "text"
     TEXT_MULTISPACED = "text_multispaced"
