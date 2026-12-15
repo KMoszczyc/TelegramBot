@@ -130,3 +130,26 @@ def test_filter_active_users_by_messages(user_counts, min_floor, share, expected
     filtered, threshold = filter_active_users_by_messages(df, min_floor=min_floor, share=share)
     assert set(filtered["final_username"].unique()) == expected_users
     assert threshold == expected_threshold
+
+
+def test_metrics_group_by_topic_name(chat_df, reactions_df):
+    topic_chat = chat_df.copy()
+    topic_chat["topic_name"] = ["Gry", "Gry", "Memy", "Memy", "Gry"]
+    topic_reactions = reactions_df.copy()
+    topic_reactions["topic_name"] = ["Gry", "Gry", "Gry", "Memy", "Gry"]
+
+    fun_df = calculate_fun_metric(topic_chat, topic_reactions, group_col="topic_name", reactions_group_col="topic_name")
+    assert dict(zip(fun_df["topic_name"], fun_df["ratio"], strict=False)) == {"Gry": 1.33, "Memy": 0.5}
+
+    fun_period = calculate_fun_metric_periodized(
+        topic_chat, topic_reactions, frequency="D", group_col="topic_name", reactions_group_col="topic_name"
+    )
+    assert {"period", "topic_name", "message_count", "reaction_count", "ratio"}.issubset(fun_period.columns)
+    assert set(fun_period["topic_name"].unique()) == {"Gry", "Memy"}
+
+    mono_df = calculate_monologue_index_metric_periodized(topic_chat, frequency="D", group_col="topic_name")
+    assert set(mono_df["topic_name"].unique()) == {"Gry", "Memy"}
+
+    empty_mono = calculate_monologue_index_metric_periodized(topic_chat.iloc[0:0], frequency="D", group_col="topic_name")
+    assert empty_mono.empty
+    assert "topic_name" in empty_mono.columns

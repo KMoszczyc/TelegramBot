@@ -250,3 +250,47 @@ class TestChatETLOCR:
         batch = [(10, str(tmp_path / "missing_10.jpg")), (11, str(tmp_path / "missing_11.jpg"))]
         results = ChatETL._process_ocr_batch(batch, workers=2)
         assert results == [("", OCRStatus.MISSING.value, 10), ("", OCRStatus.MISSING.value, 11)]
+
+
+class TestChatETLTopics:
+    def test_download_and_clean_persist_thread_id(self, etl_env):
+        etl, db, api_handler = etl_env
+        msg_threaded = _make_message(301, text="hello")
+        msg_threaded.reply_to = SimpleNamespace(forum_topic=True, reply_to_top_id=10, reply_to_msg_id=10)
+        msg_general = _make_message(302, text="general")
+        msg_general.reply_to = None
+
+        api_handler.get_chat_history.return_value = ([msg_threaded, msg_general], [MessageType.TEXT, MessageType.TEXT])
+        api_handler.get_reactions.return_value = {}
+
+        latest = etl.download_chat_history(1)
+        cleaned = etl.clean_chat_history(latest)
+
+        assert int(cleaned.set_index("message_id").loc[301, "thread_id"]) == 10
+        assert pd.isna(cleaned.set_index("message_id").loc[302, "thread_id"])
+        stored = db.load_table(Table.CLEANED_CHAT_HISTORY).set_index("message_id")
+        assert int(stored.loc[301, "thread_id"]) == 10
+        assert pd.isna(stored.loc[302, "thread_id"])
+
+    def test_sync_topics_and_backfill_topics(self, etl_env):
+        etl, db, api_handler = etl_env
+        msg = _make_message(401, text="old msg")
+        api_handler.get_chat_history.return_value = ([msg], [MessageType.TEXT])
+        api_handler.get_reactions.return_value = {}
+        latest = etl.download_chat_history(1)
+        etl.clean_chat_history(latest)
+        db.pop_updated_message_ids()
+
+        api_handler.get_forum_topics.return_value = [
+            {"thread_id": 1, "title": "General", "created_at": datetime(2025, 1, 1, tzinfo=UTC), "is_general": True},
+            {"thread_id": 10, "title": "🎮 Gry", "created_at": datetime(2025, 1, 5, tzinfo=UTC), "is_general": False},
+        ]
+        api_handler.get_message_thread_ids.return_value = [(10, 401)]
+
+        updated_count = etl.backfill_topics(batch_size=1)
+
+        assert updated_count == 1
+        topics_tbl = db.load_table(Table.TOPICS).set_index("thread_id")
+        assert topics_tbl.loc[10, "title"] == "🎮 Gry"
+        assert int(db.load_table(Table.CLEANED_CHAT_HISTORY).set_index("message_id").loc[401, "thread_id"]) == 10
+        assert db.pop_updated_message_ids() == [401]

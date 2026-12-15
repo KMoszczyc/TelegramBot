@@ -27,7 +27,8 @@ CREATE TABLE IF NOT EXISTS chat_history (
     ocr_status TEXT,
     reaction_emojis TEXT,        -- JSON array
     reaction_user_ids TEXT,      -- JSON array
-    message_type TEXT NOT NULL
+    message_type TEXT NOT NULL,
+    thread_id INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS idx_chat_history_user_id
@@ -38,6 +39,9 @@ CREATE INDEX IF NOT EXISTS idx_chat_history_timestamp
 
 CREATE INDEX IF NOT EXISTS idx_chat_history_ocr_status
     ON chat_history(message_type, ocr_status);
+
+CREATE INDEX IF NOT EXISTS idx_chat_history_thread_id
+    ON chat_history(thread_id);
 
 -- ---------------------------------------------------------
 -- 2. Cleaned Chat History
@@ -52,7 +56,8 @@ CREATE TABLE IF NOT EXISTS cleaned_chat_history (
     ocr_status TEXT,
     reaction_emojis TEXT,        -- JSON array
     reaction_user_ids TEXT,      -- JSON array
-    message_type TEXT NOT NULL
+    message_type TEXT NOT NULL,
+    thread_id INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS idx_cleaned_chat_user_id
@@ -60,6 +65,9 @@ CREATE INDEX IF NOT EXISTS idx_cleaned_chat_user_id
 
 CREATE INDEX IF NOT EXISTS idx_cleaned_chat_timestamp
     ON cleaned_chat_history([timestamp]);
+
+CREATE INDEX IF NOT EXISTS idx_cleaned_chat_thread_id
+    ON cleaned_chat_history(thread_id);
 
 -- ---------------------------------------------------------
 -- 3. Commands Usage
@@ -183,3 +191,13 @@ CREATE TABLE IF NOT EXISTS quiz_history (
 
 CREATE INDEX IF NOT EXISTS idx_quiz_history_user_quiz
     ON quiz_history(user_id, quiz_type);
+
+-- ---------------------------------------------------------
+-- 11. Topics (Telegram forum threads)
+-- ---------------------------------------------------------
+CREATE TABLE IF NOT EXISTS topics (
+    thread_id INTEGER PRIMARY KEY,
+    title TEXT NOT NULL,
+    created_at TEXT,
+    is_general INTEGER NOT NULL DEFAULT 0
+);

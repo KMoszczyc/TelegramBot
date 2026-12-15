@@ -26,6 +26,9 @@ class CommandArgs:
     user_id: str = None
     users: list[str] = field(default_factory=list)
     user_ids: list = field(default_factory=list)
+    topics: list[str] = field(default_factory=list)
+    group_by_topic: bool = False
+    exclude_commands: bool = False
     start_dt: datetime = None
     end_dt: datetime = None
     dt: datetime = None

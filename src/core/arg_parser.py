@@ -203,7 +203,11 @@ class ArgParser:
             arg_type = command_args.available_named_args[named_arg]
             if arg_type == ArgType.NONE:
                 command_args.named_args[named_arg] = None
-            elif arg_type == ArgType.OPTIONAL_STRING and (i + 1 >= len(args) or ArgParser.is_named_arg(args[i + 1], command_args)):
+            elif arg_type == ArgType.OPTIONAL_STRING and (
+                i + 1 >= len(args)
+                or ArgParser.is_named_arg(args[i + 1], command_args)
+                or (named_arg in ("topici", "topic") and ArgParser._should_leave_topici_bare(args[i + 1], command_args))
+            ):
                 command_args.named_args[named_arg] = ""
             elif i + 1 < len(args) and not ArgParser.is_named_arg(args[i + 1], command_args):  # this arg has a value
                 parse_type = ArgType.STRING if arg_type == ArgType.OPTIONAL_STRING else arg_type
@@ -217,6 +221,17 @@ class ArgParser:
 
         command_args.error = ArgParser.get_error(command_args)
         return command_args
+
+    @staticmethod
+    def _should_leave_topici_bare(next_arg: str, command_args: CommandArgs) -> bool:
+        """Keep positional @user or period tokens unconsumed after bare --topici."""
+        if (ArgType.USER in command_args.expected_args or ArgType.USERS in command_args.expected_args) and next_arg.startswith("@"):
+            return True
+        if ArgType.PERIOD in command_args.expected_args and not next_arg.isdigit():
+            _, period_err = ArgParser.parse_period(CommandArgs(), next_arg)
+            if period_err == "":
+                return True
+        return False
 
     @staticmethod
     def parse_named_arg(arg, command_args):

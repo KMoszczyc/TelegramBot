@@ -66,7 +66,8 @@ On startup, the bot and ETL automatically apply pending Alembic migrations under
     - **`sadmemes (username[optional], period[optional])`** - Top sad memes (images) sorted by the number of reactions.
     - **`sadmessages (username[optional], period[optional])`** - Top sad messages sorted by the number of reactions, filtered on negative emojis: `['👎', '😢', '😭', '🤬', '🤡', '💩', '😫', '😩', '🥶', '🤨', '🧐', '🙃', '😒', '😠', '😣', '🗿']`.
     - **`setusername (new_username)`** - Set your new username.
-    - **`spamchart (username[optional], period[optional])`** - Display the number of messages per day per user.
+    - **`spamchart (username[optional], period[optional], --topici, --nocmd)`** - Display the number of messages per day per user (or per topic with `--topici`).
+    - **`topicispamchart (username[optional], period[optional], --topici, --nocmd)`** - Display the number of messages per day per chat topic.
     - **`starababa`** - Using the current date, e.g., 20240709, and the last two digits of your user_id, a magic number is created. If it's prime, you are lucky today!
     - **`summary (username[optional], period[optional])`** - Summary of chat stats.
     - **`topaudio (username[optional], period[optional])`** - Top audio (and voice messages) sorted by the number of reactions.

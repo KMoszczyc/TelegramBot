@@ -3,17 +3,20 @@ import pandas as pd
 from src.config.constants import TIMEZONE
 
 
-def calculate_fun_metric(chat_df: pd.DataFrame, reactions_df: pd.DataFrame) -> pd.DataFrame:
-    """Calculates the ratio of received reactions to sent messages per user."""
-    reactions_received_counts = reactions_df.groupby("reacted_to_username").size().reset_index(name="reaction_count")
-    message_counts = chat_df.groupby("final_username").size().reset_index(name="message_count")
+def calculate_fun_metric(
+    chat_df: pd.DataFrame,
+    reactions_df: pd.DataFrame,
+    group_col: str = "final_username",
+    reactions_group_col: str = "reacted_to_username",
+) -> pd.DataFrame:
+    """Calculates the ratio of received reactions to sent messages per group."""
+    reactions_received_counts = reactions_df.groupby(reactions_group_col).size().reset_index(name="reaction_count")
+    message_counts = chat_df.groupby(group_col).size().reset_index(name="message_count")
     message_counts = message_counts[message_counts["message_count"] > 0]
 
-    merged_df = reactions_received_counts.merge(
-        message_counts, left_on="reacted_to_username", right_on="final_username", how="inner"
-    ).fillna(0)
+    merged_df = reactions_received_counts.merge(message_counts, left_on=reactions_group_col, right_on=group_col, how="inner").fillna(0)
     merged_df["ratio"] = (merged_df["reaction_count"] / merged_df["message_count"]).round(2)
-    return merged_df[["final_username", "ratio"]].copy().sort_values("ratio", ascending=False)
+    return merged_df[[group_col, "ratio"]].copy().sort_values("ratio", ascending=False)
 
 
 def calculate_wholesome_metric(reactions_df: pd.DataFrame) -> pd.DataFrame:
@@ -29,20 +32,37 @@ def calculate_wholesome_metric(reactions_df: pd.DataFrame) -> pd.DataFrame:
     return merged_df[["reacting_username", "ratio"]].copy().sort_values("ratio", ascending=False)
 
 
-def calculate_monologue_index_metric_periodized(chat_df: pd.DataFrame, frequency: str = "D") -> pd.DataFrame:
-    """Calculates periodized and accumulated word-to-message monologue index per user."""
+def calculate_monologue_index_metric_periodized(
+    chat_df: pd.DataFrame,
+    frequency: str = "D",
+    group_col: str = "final_username",
+) -> pd.DataFrame:
+    """Calculates periodized and accumulated word-to-message monologue index per group."""
+    columns = [
+        "period",
+        group_col,
+        "word_count",
+        "message_count",
+        "word_count_acc",
+        "message_count_acc",
+        "monologue_index_periodized",
+        "monologue_index_acc",
+    ]
+    if chat_df.empty:
+        empty_df = pd.DataFrame(columns=columns)
+        empty_df["period"] = pd.Series(dtype=f"datetime64[ns, {TIMEZONE}]")
+        return empty_df
+
     df = chat_df.copy()
     df["period"] = df["timestamp"].dt.to_period(frequency)
     df = df.sort_values("timestamp")
 
     df["word_count"] = df["text"].apply(lambda x: len(str(x).split()))
-    user_stats = (
-        df.groupby(["period", "final_username"]).agg(word_count=("word_count", "sum"), message_count=("text", "size")).reset_index()
-    )
+    user_stats = df.groupby(["period", group_col]).agg(word_count=("word_count", "sum"), message_count=("text", "size")).reset_index()
     user_stats[["word_count", "message_count"]] = user_stats[["word_count", "message_count"]].astype("int64")
 
-    user_stats["word_count_acc"] = user_stats.groupby("final_username")["word_count"].cumsum()
-    user_stats["message_count_acc"] = user_stats.groupby("final_username")["message_count"].cumsum()
+    user_stats["word_count_acc"] = user_stats.groupby(group_col)["word_count"].cumsum()
+    user_stats["message_count_acc"] = user_stats.groupby(group_col)["message_count"].cumsum()
 
     user_stats["monologue_index_periodized"] = (user_stats["word_count"] / user_stats["message_count"]).round(2)
     user_stats["monologue_index_acc"] = (user_stats["word_count_acc"] / user_stats["message_count_acc"]).round(2)
@@ -54,15 +74,21 @@ def calculate_monologue_index_metric_periodized(chat_df: pd.DataFrame, frequency
     return user_stats.reset_index(drop=True)
 
 
-def calculate_fun_metric_periodized(chat_df: pd.DataFrame, reactions_df: pd.DataFrame, frequency: str = "D") -> pd.DataFrame:
-    """Calculates periodized reaction-to-message ratio per user, including 0-reaction periods."""
-    columns = ["period", "final_username", "message_count", "reaction_count", "ratio"]
+def calculate_fun_metric_periodized(
+    chat_df: pd.DataFrame,
+    reactions_df: pd.DataFrame,
+    frequency: str = "D",
+    group_col: str = "final_username",
+    reactions_group_col: str = "reacted_to_username",
+) -> pd.DataFrame:
+    """Calculates periodized reaction-to-message ratio per group, including 0-reaction periods."""
+    columns = ["period", group_col, "message_count", "reaction_count", "ratio"]
     if chat_df.empty:
         return pd.DataFrame(columns=columns)
 
     c_df = chat_df.copy()
     c_df["period"] = c_df["timestamp"].dt.to_period(frequency)
-    message_counts = c_df.groupby(["period", "final_username"]).size().reset_index(name="message_count")
+    message_counts = c_df.groupby(["period", group_col]).size().reset_index(name="message_count")
 
     if reactions_df.empty:
         merged_df = message_counts.copy()
@@ -70,12 +96,12 @@ def calculate_fun_metric_periodized(chat_df: pd.DataFrame, reactions_df: pd.Data
     else:
         r_df = reactions_df.copy()
         r_df["period"] = r_df["timestamp"].dt.to_period(frequency)
-        reaction_counts = r_df.groupby(["period", "reacted_to_username"]).size().reset_index(name="reaction_count")
+        reaction_counts = r_df.groupby(["period", reactions_group_col]).size().reset_index(name="reaction_count")
         merged_df = pd.merge(
             message_counts,
             reaction_counts,
-            left_on=["period", "final_username"],
-            right_on=["period", "reacted_to_username"],
+            left_on=["period", group_col],
+            right_on=["period", reactions_group_col],
             how="left",
         )
         merged_df["reaction_count"] = merged_df["reaction_count"].fillna(0)

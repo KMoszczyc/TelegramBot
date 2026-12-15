@@ -554,6 +554,13 @@ def generate_response_headline(command_args, label, text_before_str="of", text_b
     text += f' {text_before_str} "{command_args.string}"' if command_args.string != "" else ""
     selected_users = get_selected_users(command_args)
     text += f" {text_before_user} {_format_users_headline(selected_users)}" if selected_users else " "
+    topics = getattr(command_args, "topics", None) or []
+    if len(topics) == 1:
+        text += f" [topic: {topics[0]}]"
+    elif len(topics) > 1:
+        text += f" [topics: {', '.join(topics)}]"
+    if getattr(command_args, "exclude_commands", False):
+        text += " [no cmds]"
     text += f" ({generate_period_headline(command_args)}):"
     return text
 

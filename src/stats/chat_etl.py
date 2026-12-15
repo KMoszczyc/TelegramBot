@@ -21,8 +21,10 @@ from src.models.data.schemas import (
     cleaned_chat_history_schema,
     commands_usage_schema,
     reactions_schema,
+    topics_schema,
     users_schema,
 )
+from src.models.data.topics import extract_thread_id
 from src.models.db.db import DB
 from src.stats.ocr import OCR, init_ocr_worker, ocr_message_worker
 
@@ -53,6 +55,7 @@ class ChatETL:
         log.info(f"Running chat ETL for the past: {days} days")
 
         # ETL
+        self.sync_topics()
         latest_chat_history = self.download_chat_history(days)
         self.extract_users()
         cleaned_chat_history_df = self.clean_chat_history(latest_chat_history)
@@ -72,6 +75,38 @@ class ChatETL:
         # Cleanup
         # self.delete_bot_messages() # with the introduction of topici, this is not needed
         self.cleanup_temp_dir()
+
+    def sync_topics(self) -> pd.DataFrame:
+        """Fetch Telegram forum topics and refresh the topics table."""
+        topics_list = self.client_api_handler.get_forum_topics()
+        if not topics_list:
+            log.info("No forum topics fetched; keeping existing topics table intact.")
+            return pd.DataFrame()
+
+        topics_df = pd.DataFrame(topics_list)
+        topics_df["created_at"] = (
+            pd.to_datetime(topics_df["created_at"], utc=True).dt.tz_convert(TIMEZONE).astype(f"datetime64[ns, {TIMEZONE}]")
+        )
+        topics_df["is_general"] = topics_df["is_general"].fillna(False).astype(bool)
+        stats_utils.validate_schema(topics_df, topics_schema)
+
+        self.db.save_dataframe(topics_df, Table.TOPICS, mode=DBSaveMode.REPLACE)
+        log.info(f"Synced {len(topics_df)} forum topics.")
+        return topics_df
+
+    def backfill_topics(self, days: int | None = None, batch_size: int = 1000) -> int:
+        """Sync forum topics and backfill thread_id on existing messages without media/OCR/reactions."""
+        self.sync_topics()
+        updates = self.client_api_handler.get_message_thread_ids(days=days)
+        if not updates:
+            log.info("No messages found during topic backfill.")
+            return 0
+
+        for start in range(0, len(updates), batch_size):
+            self.db.update_thread_ids(updates[start : start + batch_size])
+
+        log.info(f"Topic backfill updated thread_id for {len(updates)} scanned messages.")
+        return len(updates)
 
     def download_chat_history(self, days):
         latest_messages, message_types = self.client_api_handler.get_chat_history(days)
@@ -136,6 +171,7 @@ class ChatETL:
                 reaction_emojis=reaction_emojis,
                 reaction_user_ids=reaction_user_ids,
                 message_type=message_type.value,
+                thread_id=extract_thread_id(message),
             )
             data.append(row.model_dump())
 
@@ -147,6 +183,7 @@ class ChatETL:
         latest_chat_df["timestamp"] = (
             pd.to_datetime(latest_chat_df["timestamp"], utc=True).dt.tz_convert(TIMEZONE).astype(f"datetime64[ns, {TIMEZONE}]")
         )
+        latest_chat_df["thread_id"] = pd.to_numeric(latest_chat_df["thread_id"], errors="coerce").astype("Int64")
         log.info(
             f"Since {data_pull_start_dt}: {len(latest_chat_df)} messages were pulled with {malformed_count} malformed records and {ocr_count} ocr performed on images."
         )
@@ -250,10 +287,12 @@ class ChatETL:
                 "reaction_emojis",
                 "reaction_user_ids",
                 "message_type",
+                "thread_id",
             ]
         ]
         cleaned_chat_df["timestamp"] = cleaned_chat_df["timestamp"].dt.tz_convert(TIMEZONE)
         cleaned_chat_df["reaction_user_ids"] = cleaned_chat_df["reaction_user_ids"].tolist()
+        cleaned_chat_df["thread_id"] = pd.to_numeric(cleaned_chat_df["thread_id"], errors="coerce").astype("Int64")
         stats_utils.validate_schema(cleaned_chat_df, cleaned_chat_history_schema)
 
         log.info(f"Cleaned chat history df, from: {len(latest_chat_df)} to: {len(cleaned_chat_df)}")

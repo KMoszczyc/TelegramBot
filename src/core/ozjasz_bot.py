@@ -214,6 +214,7 @@ class OzjaszBot:
             "wholesome": self.chat_commands.cmd_wholesome,
             "funchart": self.chat_commands.cmd_funchart,
             "spamchart": self.chat_commands.cmd_spamchart,
+            "topicispamchart": self.chat_commands.cmd_topicispamchart,
             "likechart": self.chat_commands.cmd_likechart,
             "commandschart": self.chat_commands.cmd_command_usage_chart,
             "monologuechart": self.chat_commands.cmd_monologuechart,

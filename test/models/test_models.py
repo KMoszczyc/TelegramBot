@@ -223,6 +223,7 @@ class TestChatMessageRow:
             "reaction_emojis",
             "reaction_user_ids",
             "message_type",
+            "thread_id",
         }
         assert set(d.keys()) == expected_keys
 

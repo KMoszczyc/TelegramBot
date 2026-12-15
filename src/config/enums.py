@@ -197,6 +197,7 @@ class Table(Enum):
     CREDITS = "credits"
     UPDATED_MESSAGE_IDS = "updated_message_ids"
     QUIZ_HISTORY = "quiz_history"
+    TOPICS = "topics"
 
 
 class DBSaveMode(Enum):

@@ -23,6 +23,7 @@ class ChatMessageRow(BaseModel):
     reaction_emojis: list = []
     reaction_user_ids: list = []
     message_type: str
+    thread_id: int | None = None
 
 
 @dataclass
@@ -55,6 +56,7 @@ chat_history_schema = pa.DataFrameSchema(
         "reaction_emojis": pa.Column(object, nullable=True),  # list (nullable)
         "reaction_user_ids": pa.Column(object, nullable=True),  # list (nullable)
         "message_type": pa.Column(str),  # string
+        "thread_id": pa.Column("Int64", nullable=True, required=False, coerce=True),
     },
     name="chat_history",
 )
@@ -72,6 +74,7 @@ cleaned_chat_history_schema = pa.DataFrameSchema(
         "reaction_emojis": pa.Column(object, nullable=True),  # list (nullable)
         "reaction_user_ids": pa.Column(object, nullable=True),  # list (nullable)
         "message_type": pa.Column(str),  # string
+        "thread_id": pa.Column("Int64", nullable=True, required=False, coerce=True),
     },
     name="cleaned_chat_history",
 )
@@ -149,6 +152,17 @@ trivia_schema = pa.DataFrameSchema(
         "correct_answer": pa.Column(str),  # string
     },
     name="trivia",
+)
+
+# 8. Topics Schema
+topics_schema = pa.DataFrameSchema(
+    {
+        "thread_id": pa.Column(int),
+        "title": pa.Column(str),
+        "created_at": pa.Column(pandas_engine.DateTime(tz=TIMEZONE), nullable=True, required=False),
+        "is_general": pa.Column(bool),
+    },
+    name="topics",
 )
 
 #

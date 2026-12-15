@@ -13,6 +13,13 @@ if __name__ == "__main__":
     parser.add_argument("--ocr-limit", type=int, default=None, help="Optional maximum number of images to process in this run.")
     parser.add_argument("--retry-ocr-errors", action="store_true", help="Also retry images previously marked as OCR error.")
     parser.add_argument("--retry-ocr-missing", action="store_true", help="Also retry images previously marked as missing.")
+    parser.add_argument("--backfill-topics", action="store_true", help="Backfill message thread_ids after the regular ETL update.")
+    parser.add_argument(
+        "--backfill-topics-only",
+        action="store_true",
+        help="Run only forum topic sync and thread_id backfill without pulling messages/media/OCR.",
+    )
+    parser.add_argument("--backfill-days", type=int, default=None, help="Optional day limit for topic backfill (default: full history).")
     args = parser.parse_args()
 
     retry_statuses = tuple(
@@ -25,7 +32,9 @@ if __name__ == "__main__":
     )
 
     chat_stats = ChatETL()
-    if args.bulk_ocr_only:
+    if args.backfill_topics_only:
+        chat_stats.backfill_topics(days=args.backfill_days)
+    elif args.bulk_ocr_only:
         chat_stats.perform_bulk_ocr(
             batch_size=args.ocr_batch_size,
             workers=args.ocr_workers,
@@ -41,3 +50,5 @@ if __name__ == "__main__":
             ocr_limit=args.ocr_limit,
             retry_statuses=retry_statuses,
         )
+        if args.backfill_topics:
+            chat_stats.backfill_topics(days=args.backfill_days)

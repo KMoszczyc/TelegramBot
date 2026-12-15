@@ -43,7 +43,7 @@ sadmemes - (username[?], period[?]) top sad memes (images) sorted by a number of
 sadmessages - (username[?], period[?]) top sad messages sorted by a number of reactions, filtered on negative_emojis
 sadrecap - (username[?], period[?], --text[string], --by[hour|day|week|month|year]) - worst/sad reacted message/media per sub-period
 setusername - (new_username) set your new username
-spamchart - (username[?], period[?], --view, --top, --all) - display number of messages per day per user
+spamchart - (username[?], period[?], --view, --top, --all, --topici, --nocmd) - display number of messages per day per user (or per topic with --topici)
 starababa - from the current date f.e: 20240709 and your user_id your luck is determined
 steal - (username, amount[int|scientific]) steal credits from another user; all is unsupported, and larger attempts have lower success probability.
 stealgraph - (username[?], period[?], --all_attempts) - Network graph of combined user steal counts in chat.
@@ -53,6 +53,7 @@ topaudio - (username[?], period[?]) top audio (and voice messages)
 topcwel - (period[?]) - display top cwels
 topgifs - (username[?], period[?])
 topmemes - (username[?], period[?])
+topicispamchart - (username[?], period[?], --view, --top, --all, --topici, --nocmd) - display number of messages per day per chat topic
 topmessages - (username[?], period[?], --text[string]
 topvideos - (username[?], period[?]) 
 tournament - (type[roulette|poker], buy_in[int|scientific|all], --rounds[int], --wait[seconds]) - start a tournament; roulette bets accept scientific amounts and all (remaining stack). rounds/wait limits are unchanged.

@@ -10,6 +10,7 @@ from telegram.ext import ContextTypes
 import src.commands.helpers.chat_summary as chat_summary
 import src.core.utils as core_utils
 import src.models.data.recap as recap
+import src.models.data.topics as topics
 import src.stats.metrics as stats_metrics
 import src.stats.utils as stats_utils
 from src.config.assets import Assets
@@ -42,6 +43,7 @@ class ChatCommands:
         self.chat_df = self.db.load_table(Table.CLEANED_CHAT_HISTORY)
         self.reactions_df = self.db.load_table(Table.REACTIONS)
         self.cwel_stats_df = self.db.load_table(Table.CWEL)
+        self.topics_df = self.db.load_table(Table.TOPICS)
 
         self.word_stats = WordStats(self.db, self.assets, read_only=True)
         self.command_logger = command_logger
@@ -67,31 +69,110 @@ class ChatCommands:
         """
         message_ids = await asyncio.to_thread(self.db.pop_updated_message_ids)
         if not message_ids:
+            self.topics_df = await asyncio.to_thread(self.db.load_table, Table.TOPICS)
             await asyncio.to_thread(self.word_stats.reload_if_changed)
             return
 
         log.info(f"Incremental update: {len(message_ids)} changed message IDs.")
 
-        new_chat, new_reactions, users = await asyncio.gather(
+        new_chat, new_reactions, users, topics_df = await asyncio.gather(
             asyncio.to_thread(self.db.load_rows_by_message_ids, Table.CLEANED_CHAT_HISTORY, message_ids),
             asyncio.to_thread(self.db.load_rows_by_message_ids, Table.REACTIONS, message_ids),
             asyncio.to_thread(self.db.load_table, Table.USERS),
+            asyncio.to_thread(self.db.load_table, Table.TOPICS),
         )
 
         id_set = set(message_ids)
         self.chat_df = pd.concat([self.chat_df[~self.chat_df["message_id"].isin(id_set)], new_chat], ignore_index=True)
         self.reactions_df = pd.concat([self.reactions_df[~self.reactions_df["message_id"].isin(id_set)], new_reactions], ignore_index=True)
         self.users_df = users
+        self.topics_df = topics_df
         await asyncio.to_thread(self.word_stats.reload_if_changed)
         core_utils.release_memory()
 
         log.info("Incremental update finished.")
+
+    @staticmethod
+    def _current_thread_id(update: Update | None) -> int | None:
+        """Return the integer Telegram forum thread_id from update if present."""
+        if update is None:
+            return None
+        for attr in ("message", "effective_message"):
+            msg = getattr(update, attr, None)
+            if msg is not None:
+                tid = getattr(msg, "message_thread_id", None)
+                if isinstance(tid, int) and not isinstance(tid, bool):
+                    return tid
+        return None
+
+    def _apply_topic_and_cmd_filters(
+        self,
+        chat_df: pd.DataFrame,
+        reactions_df: pd.DataFrame,
+        command_args: CommandArgs,
+        *,
+        current_thread_id: int | None = None,
+        group_by_topic_capable: bool = False,
+        force_group_by_topic: bool = False,
+        resolve_selection: bool = True,
+    ) -> tuple[pd.DataFrame, pd.DataFrame, CommandArgs]:
+        """Apply --nocmd and --topici filtering (and optional topic resolution) to chat and reactions DataFrames."""
+        exclude_commands = getattr(command_args, "exclude_commands", False) is True
+        if exclude_commands or "nocmd" in command_args.named_args:
+            command_args.exclude_commands = True
+            exclude_commands = True
+            chat_df = topics.filter_out_bot_commands(chat_df)
+
+        has_topici = "topici" in command_args.named_args or "topic" in command_args.named_args
+        cutoff_ts = None
+        if resolve_selection and (has_topici or force_group_by_topic):
+            cutoff_ts = topics.get_topics_cutoff_timestamp(self.chat_df, self.topics_df)
+            raw_topici = (
+                command_args.named_args["topici"] if "topici" in command_args.named_args else command_args.named_args.get("topic", "")
+            )
+            sel = topics.resolve_topic_selection(
+                raw_topici,
+                self.topics_df,
+                self.chat_df,
+                current_thread_id,
+                bare_means_group=group_by_topic_capable,
+                force_group_by_topic=force_group_by_topic,
+                cutoff_ts=cutoff_ts,
+            )
+            if sel.error:
+                command_args.error = sel.error
+                return chat_df, reactions_df, command_args
+            command_args.topics = sel.selected_topics
+            command_args.group_by_topic = sel.group_by_topic
+
+        raw_topics = getattr(command_args, "topics", None)
+        selected_topics = raw_topics if isinstance(raw_topics, list) else []
+        group_by_topic = getattr(command_args, "group_by_topic", False) is True
+
+        if selected_topics or group_by_topic:
+            if cutoff_ts is None:
+                cutoff_ts = topics.get_topics_cutoff_timestamp(self.chat_df, self.topics_df)
+            chat_df = topics.attach_topic_names(chat_df, self.topics_df, cutoff_ts=cutoff_ts)
+            if selected_topics:
+                chat_df = chat_df[chat_df["topic_name"].isin(selected_topics)]
+
+        if exclude_commands or selected_topics:
+            reactions_df = reactions_df[reactions_df["message_id"].isin(chat_df["message_id"])]
+
+        if group_by_topic:
+            reactions_df = topics.attach_topic_names_to_reactions(reactions_df, chat_df)
+
+        return chat_df, reactions_df, command_args
 
     def preprocess_input(
         self,
         command_args,
         emoji_type: EmojiType = EmojiType.ALL,
         default_period_mode: PeriodFilterMode | None = None,
+        *,
+        current_thread_id: int | None = None,
+        group_by_topic_capable: bool = False,
+        force_group_by_topic: bool = False,
     ):
         # self.update()
         raw_args_lower = {arg.lower() for arg in (command_args.args or [])}
@@ -111,6 +192,18 @@ class ChatCommands:
 
         filtered_chat_df = stats_utils.filter_emojis_by_emoji_type(filtered_chat_df, emoji_type, "reaction_emojis")
 
+        filtered_chat_df, filtered_reactions_df, command_args = self._apply_topic_and_cmd_filters(
+            filtered_chat_df,
+            filtered_reactions_df,
+            command_args,
+            current_thread_id=current_thread_id,
+            group_by_topic_capable=group_by_topic_capable,
+            force_group_by_topic=force_group_by_topic,
+            resolve_selection=True,
+        )
+        if command_args.error != "":
+            return filtered_chat_df, filtered_reactions_df, command_args
+
         filtered_chat_df["reactions_num"] = filtered_chat_df["reaction_emojis"].apply(lambda x: len(x))
         filtered_chat_df = filtered_chat_df.sort_values(["reactions_num", "timestamp"], ascending=[False, False])
         filtered_chat_df["timestamp"] = filtered_chat_df["timestamp"].dt.tz_convert(TIMEZONE)
@@ -125,20 +218,27 @@ class ChatCommands:
         return filtered_chat_df, filtered_reactions_df, command_args
 
     async def cmd_summary(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        command_args = CommandArgs(
-            args=context.args,
+        command_args = self._build_chat_command_args(
+            context.args,
             expected_args=[ArgType.USER, ArgType.PERIOD],
             optional=[True, True],
-            available_named_args={"num": ArgType.POSITIVE_INT},
+            extra_named_args={"num": ArgType.POSITIVE_INT},
+            extra_aliases={"n": "num"},
         )
-        chat_df, reactions_df, command_args = self.preprocess_input(command_args, EmojiType.ALL)
+        chat_df, reactions_df, command_args = self.preprocess_input(
+            command_args, EmojiType.ALL, current_thread_id=self._current_thread_id(update)
+        )
+        if command_args.error != "":
+            await core_utils.send_message(update, context, MessageType.TEXT, command_args.error)
+            return
+
         display_count = command_args.named_args.get("num", 3)
 
         shifted_chat_df = stats_utils.filter_by_shifted_time_df(self.chat_df, command_args)
         shifted_reactions_df = stats_utils.filter_by_shifted_time_df(self.reactions_df, command_args)
-        if command_args.error != "":
-            await core_utils.send_message(update, context, MessageType.TEXT, command_args.error)
-            return
+        shifted_chat_df, shifted_reactions_df, _ = self._apply_topic_and_cmd_filters(
+            shifted_chat_df, shifted_reactions_df, command_args, resolve_selection=False
+        )
 
         send_msg, path = chat_summary.generate_chat_summary(
             chat_df, reactions_df, shifted_chat_df, shifted_reactions_df, command_args, display_count
@@ -147,14 +247,17 @@ class ChatCommands:
 
     async def cmd_messages_by_reactions(self, update: Update, context: ContextTypes.DEFAULT_TYPE, emoji_type: EmojiType = EmojiType.ALL):
         """Top or worst 5 messages from selected time period by number of reactions"""
-        command_args = CommandArgs(
-            args=context.args,
+        command_args = self._build_chat_command_args(
+            context.args,
             expected_args=[ArgType.USER, ArgType.PERIOD],
             optional=[True, True],
-            available_named_args={"text": ArgType.STRING},
+            extra_named_args={"text": ArgType.STRING},
+            extra_aliases={"t": "text"},
             max_string_length=50,
         )
-        chat_df, reactions_df, command_args = self.preprocess_input(command_args, emoji_type)
+        chat_df, reactions_df, command_args = self.preprocess_input(
+            command_args, emoji_type, current_thread_id=self._current_thread_id(update)
+        )
         if command_args.error != "":
             await core_utils.send_message(update, context, MessageType.TEXT, command_args.error)
             return
@@ -181,14 +284,17 @@ class ChatCommands:
         self, update: Update, context: ContextTypes.DEFAULT_TYPE, message_type: MessageType, emoji_type: EmojiType = EmojiType.ALL
     ):
         """Top or sad 5 media (images, videos, video notes, audio, gifs) from selected time period by number of reactions. Videos and video notes are merged into one."""
-        command_args = CommandArgs(
-            args=context.args,
+        command_args = self._build_chat_command_args(
+            context.args,
             expected_args=[ArgType.USER, ArgType.PERIOD],
             optional=[True, True],
-            available_named_args={"text": ArgType.STRING},
+            extra_named_args={"text": ArgType.STRING},
+            extra_aliases={"t": "text"},
             max_string_length=50,
         )
-        chat_df, reactions_df, command_args = self.preprocess_input(command_args, emoji_type)
+        chat_df, reactions_df, command_args = self.preprocess_input(
+            command_args, emoji_type, current_thread_id=self._current_thread_id(update)
+        )
         if command_args.error != "":
             await core_utils.send_message(update, context, MessageType.TEXT, command_args.error)
             return
@@ -221,14 +327,20 @@ class ChatCommands:
 
     async def cmd_recap(self, update: Update, context: ContextTypes.DEFAULT_TYPE, emoji_type: EmojiType = EmojiType.ALL):
         """Show the most-reacted message/media per sub-period with interactive filters and media browsing."""
-        command_args = CommandArgs(
-            args=context.args,
+        command_args = self._build_chat_command_args(
+            context.args,
             expected_args=[ArgType.USER, ArgType.PERIOD],
             optional=[True, True],
-            available_named_args={"text": ArgType.STRING, "by": ArgType.STRING},
+            extra_named_args={"text": ArgType.STRING, "by": ArgType.STRING},
+            extra_aliases={"t": "text", "b": "by"},
             max_string_length=50,
         )
-        chat_df, _, command_args = self.preprocess_input(command_args, emoji_type, default_period_mode=PeriodFilterMode.YEAR)
+        chat_df, _, command_args = self.preprocess_input(
+            command_args,
+            emoji_type,
+            default_period_mode=PeriodFilterMode.YEAR,
+            current_thread_id=self._current_thread_id(update),
+        )
         if command_args.error != "":
             await core_utils.send_message(update, context, MessageType.TEXT, command_args.error)
             return
@@ -422,8 +534,14 @@ class ChatCommands:
 
     async def cmd_last_messages(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Display last n messages from chat history"""
-        command_args = CommandArgs(args=context.args, expected_args=[ArgType.USER, ArgType.POSITIVE_INT], max_number=100)
-        chat_df, reactions_df, command_args = self.preprocess_input(command_args, EmojiType.ALL)
+        command_args = self._build_chat_command_args(
+            context.args,
+            expected_args=[ArgType.USER, ArgType.POSITIVE_INT],
+            max_number=100,
+        )
+        chat_df, reactions_df, command_args = self.preprocess_input(
+            command_args, EmojiType.ALL, current_thread_id=self._current_thread_id(update)
+        )
         chat_df = chat_df.sort_values(by="timestamp", ascending=False)
         if command_args.error != "":
             await core_utils.send_message(update, context, MessageType.TEXT, command_args.error)
@@ -519,20 +637,31 @@ class ChatCommands:
         # await context.bot.send_message(chat_id=update.effective_chat.id, text=text, parse_mode=telegram.constants.ParseMode.MARKDOWN_V2, message_thread_id=update.message.message_thread_id)
 
     async def cmd_fun(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        command_args = CommandArgs(args=context.args, expected_args=[ArgType.PERIOD], optional=[True])
-        command_args = core_utils.parse_args(self.users_df, command_args)
-        chat_df, reactions_df, command_args = self.preprocess_input(command_args, EmojiType.ALL)
+        command_args = self._build_chat_command_args(context.args, expected_args=[ArgType.PERIOD], optional=[True])
+        chat_df, reactions_df, command_args = self.preprocess_input(
+            command_args,
+            EmojiType.ALL,
+            current_thread_id=self._current_thread_id(update),
+            group_by_topic_capable=True,
+        )
         if command_args.error != "":
             await core_utils.send_message(update, context, MessageType.TEXT, command_args.error)
             return
 
-        fun_ratios = self.calculate_fun_metric(chat_df, reactions_df)
+        grouping_col = "topic_name" if command_args.group_by_topic else "final_username"
+        reactions_group_col = "topic_name" if command_args.group_by_topic else "reacted_to_username"
+        fun_ratios = self.calculate_fun_metric(chat_df, reactions_df, group_col=grouping_col, reactions_group_col=reactions_group_col)
         text = core_utils.generate_response_headline(command_args, label="Funmeter")
+        label_width = (
+            max(MAX_USERNAME_LENGTH, int(fun_ratios[grouping_col].astype(str).str.len().max())) + 5
+            if command_args.group_by_topic and not fun_ratios.empty
+            else MAX_USERNAME_LENGTH + 5
+        )
 
         for i, (_, row) in enumerate(fun_ratios.iterrows()):
             text += (
-                f"\n{i + 1}.".ljust(4) + f" {row['final_username']}:".ljust(MAX_USERNAME_LENGTH + 5) + f"{row['ratio']}"
-                if command_args.user is None
+                f"\n{i + 1}.".ljust(4) + f" {row[grouping_col]}:".ljust(label_width) + f"{row['ratio']}"
+                if command_args.user is None or command_args.group_by_topic
                 else f"\n{i + 1}."
             )
 
@@ -541,9 +670,10 @@ class ChatCommands:
         await core_utils.send_message(update, context, MessageType.MARKDOWN_TEXT, message)
 
     async def cmd_wholesome(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        command_args = CommandArgs(args=context.args, expected_args=[ArgType.PERIOD], optional=[True])
-        command_args = core_utils.parse_args(self.users_df, command_args)
-        chat_df, reactions_df, command_args = self.preprocess_input(command_args, EmojiType.ALL)
+        command_args = self._build_chat_command_args(context.args, expected_args=[ArgType.PERIOD], optional=[True])
+        chat_df, reactions_df, command_args = self.preprocess_input(
+            command_args, EmojiType.ALL, current_thread_id=self._current_thread_id(update)
+        )
         if command_args.error != "":
             await core_utils.send_message(update, context, MessageType.TEXT, command_args.error)
             return
@@ -571,6 +701,35 @@ class ChatCommands:
         await core_utils.send_message(update, context, MessageType.IMAGE, text, path)
 
     @staticmethod
+    def _build_chat_command_args(
+        args,
+        *,
+        expected_args: list[ArgType] | None = None,
+        optional: list[bool] | None = None,
+        extra_named_args: dict[str, ArgType] | None = None,
+        extra_aliases: dict[str, str] | None = None,
+        **kwargs,
+    ) -> CommandArgs:
+        named_args = {
+            "topici": ArgType.OPTIONAL_STRING,
+            "topic": ArgType.OPTIONAL_STRING,
+            "nocmd": ArgType.NONE,
+            **(extra_named_args or {}),
+        }
+        aliases = {
+            "nc": "nocmd",
+            **(extra_aliases or {}),
+        }
+        return CommandArgs(
+            args=args,
+            expected_args=expected_args or [],
+            optional=optional or [],
+            available_named_args=named_args,
+            available_named_args_aliases=aliases,
+            **kwargs,
+        )
+
+    @staticmethod
     def _build_chart_command_args(
         args,
         *,
@@ -581,12 +740,12 @@ class ChatCommands:
     ) -> CommandArgs:
         named_args = {"view": ArgType.STRING, "top": ArgType.POSITIVE_INT, "all": ArgType.NONE, **(extra_named_args or {})}
         aliases = {"v": "view", "t": "top", **(extra_aliases or {})}
-        return CommandArgs(
-            args=args,
-            expected_args=expected_args or [],
-            optional=optional or [],
-            available_named_args=named_args,
-            available_named_args_aliases=aliases,
+        return ChatCommands._build_chat_command_args(
+            args,
+            expected_args=expected_args,
+            optional=optional,
+            extra_named_args=named_args,
+            extra_aliases=aliases,
         )
 
     def _resolve_chart_users(self, command_args: CommandArgs) -> tuple[list, bool]:
@@ -595,6 +754,24 @@ class ChatCommands:
         if selected:
             return selected, True
         return self.users_df["final_username"].unique(), False
+
+    def _resolve_chart_grouping(
+        self,
+        command_args: CommandArgs,
+        df: pd.DataFrame,
+        *,
+        user_grouping_col: str = "final_username",
+    ) -> tuple[str, list, bool]:
+        """Return (grouping_col, selected_groups, explicit_selection) for chart commands."""
+        if command_args.group_by_topic:
+            selected = (
+                list(command_args.topics)
+                if command_args.topics
+                else (df["topic_name"].dropna().unique().tolist() if "topic_name" in df.columns else [])
+            )
+            return "topic_name", selected, bool(command_args.topics)
+        users, explicit_users = self._resolve_chart_users(command_args)
+        return user_grouping_col, users, explicit_users
 
     async def _send_generated_chart(
         self,
@@ -644,7 +821,12 @@ class ChatCommands:
             extra_named_args={"acc": ArgType.NONE},
             extra_aliases={"a": "acc"},
         )
-        chat_df, reactions_df, command_args = self.preprocess_input(command_args, EmojiType.ALL)
+        chat_df, reactions_df, command_args = self.preprocess_input(
+            command_args,
+            EmojiType.ALL,
+            current_thread_id=self._current_thread_id(update),
+            group_by_topic_capable=True,
+        )
         if command_args.error != "":
             await core_utils.send_message(update, context, MessageType.TEXT, command_args.error)
             return
@@ -655,16 +837,28 @@ class ChatCommands:
             return
 
         text = core_utils.generate_response_headline(command_args, label="Funmeter chart")
-        users, explicit_users = self._resolve_chart_users(command_args)
+        if command_args.group_by_topic:
+            selected_users = core_utils.get_selected_users(command_args)
+            if selected_users:
+                reactions_df = reactions_df[reactions_df["reacted_to_username"].isin(selected_users)]
+
+        grouping_col, selected_groups, explicit_selection = self._resolve_chart_grouping(command_args, chat_df)
+        reactions_group_col = "topic_name" if command_args.group_by_topic else "reacted_to_username"
 
         if chat_df.empty or reactions_df.empty:
             await self._send_chart_or_no_data(update, context, text, None)
             return
 
-        fun_ratios = self.calculate_fun_metric_periodized(chat_df, reactions_df, frequency="D")
+        fun_ratios = self.calculate_fun_metric_periodized(
+            chat_df,
+            reactions_df,
+            frequency="D",
+            group_col=grouping_col,
+            reactions_group_col=reactions_group_col,
+        )
         filter_note = None
-        if not explicit_users and not chart_options.show_all:
-            fun_ratios, min_msg_threshold = stats_metrics.filter_active_users_by_messages(fun_ratios)
+        if not explicit_selection and not chart_options.show_all:
+            fun_ratios, min_msg_threshold = stats_metrics.filter_active_users_by_messages(fun_ratios, grouping_col=grouping_col)
             if min_msg_threshold > 0:
                 filter_note = f"≥ {min_msg_threshold} msgs"
 
@@ -672,8 +866,8 @@ class ChatCommands:
             update,
             context,
             df=fun_ratios,
-            selected_for_grouping=users,
-            grouping_col="final_username",
+            selected_for_grouping=selected_groups,
+            grouping_col=grouping_col,
             x_col="period",
             y_col="ratio",
             title=text,
@@ -683,17 +877,24 @@ class ChatCommands:
             numerator_col="reaction_count",
             denominator_col="message_count",
             filter_note=filter_note,
-            explicit_users=explicit_users,
+            explicit_users=explicit_selection,
         )
 
-    async def cmd_spamchart(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def _send_spamchart(self, update: Update, context: ContextTypes.DEFAULT_TYPE, *, force_group_by_topic: bool) -> None:
+        """Shared implementation for /spamchart and /topicispamchart."""
         command_args = self._build_chart_command_args(
             context.args,
             expected_args=[ArgType.USERS, ArgType.PERIOD],
             optional=[True, True],
             extra_aliases={"a": "all"},
         )
-        chat_df, reactions_df, command_args = self.preprocess_input(command_args, EmojiType.ALL)
+        chat_df, _, command_args = self.preprocess_input(
+            command_args,
+            EmojiType.ALL,
+            current_thread_id=self._current_thread_id(update),
+            group_by_topic_capable=not force_group_by_topic,
+            force_group_by_topic=force_group_by_topic,
+        )
         if command_args.error != "":
             await core_utils.send_message(update, context, MessageType.TEXT, command_args.error)
             return
@@ -703,24 +904,31 @@ class ChatCommands:
             await core_utils.send_message(update, context, MessageType.TEXT, opt_error)
             return
 
-        text = core_utils.generate_response_headline(command_args, label="Spamchart")
-        users, explicit_users = self._resolve_chart_users(command_args)
+        label = "Topic spamchart" if force_group_by_topic else "Spamchart"
+        text = core_utils.generate_response_headline(command_args, label=label)
+        grouping_col, selected_groups, explicit_selection = self._resolve_chart_grouping(command_args, chat_df)
 
-        message_counts = charts.aggregate_daily_counts(chat_df, "final_username", "message_count")
+        message_counts = charts.aggregate_daily_counts(chat_df, grouping_col, "message_count")
         await self._send_generated_chart(
             update,
             context,
             df=message_counts,
-            selected_for_grouping=users,
-            grouping_col="final_username",
+            selected_for_grouping=selected_groups,
+            grouping_col=grouping_col,
             x_col="period",
             y_col="message_count",
             title=text,
             y_label="messages daily",
             metric_kind=MetricKind.COUNT,
             chart_options=chart_options,
-            explicit_users=explicit_users,
+            explicit_users=explicit_selection,
         )
+
+    async def cmd_spamchart(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        await self._send_spamchart(update, context, force_group_by_topic=False)
+
+    async def cmd_topicispamchart(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        await self._send_spamchart(update, context, force_group_by_topic=True)
 
     async def cmd_monologuechart(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         command_args = self._build_chart_command_args(
@@ -730,7 +938,12 @@ class ChatCommands:
             extra_named_args={"acc": ArgType.NONE},
             extra_aliases={"a": "acc"},
         )
-        chat_df, reactions_df, command_args = self.preprocess_input(command_args, EmojiType.ALL)
+        _, _, command_args = self.preprocess_input(
+            command_args,
+            EmojiType.ALL,
+            current_thread_id=self._current_thread_id(update),
+            group_by_topic_capable=True,
+        )
         if command_args.error != "":
             await core_utils.send_message(update, context, MessageType.TEXT, command_args.error)
             return
@@ -744,19 +957,36 @@ class ChatCommands:
         label = "Monologue index chart accumulated" if is_acc else "Monologue index chart"
         text = core_utils.generate_response_headline(command_args, label=label)
 
-        users, explicit_users = self._resolve_chart_users(command_args)
+        base_chat_df, _, _ = self._apply_topic_and_cmd_filters(
+            self.chat_df,
+            self.reactions_df.iloc[0:0],
+            command_args,
+            resolve_selection=False,
+        )
+        if command_args.group_by_topic:
+            selected_users = core_utils.get_selected_users(command_args)
+            if selected_users:
+                base_chat_df = base_chat_df[base_chat_df["final_username"].isin(selected_users)]
+
+        if base_chat_df.empty:
+            await self._send_chart_or_no_data(update, context, text, None)
+            return
+
+        grouping_col, selected_groups, explicit_selection = self._resolve_chart_grouping(command_args, base_chat_df)
         metric_col = "monologue_index_acc" if is_acc else "monologue_index_periodized"
 
         # First calculate the metrics and only then filter by time (accumulated metrics need the entire chat history)
-        total_monologue_stats_df = self.calculate_monologue_index_metric_periodized(self.chat_df, frequency="D")
+        total_monologue_stats_df = self.calculate_monologue_index_metric_periodized(base_chat_df, frequency="D", group_col=grouping_col)
         filtered_monologue_stats_df = stats_utils.filter_by_time_df(total_monologue_stats_df, command_args, time_column="period").copy()
         if filtered_monologue_stats_df.empty:
             await self._send_chart_or_no_data(update, context, text, None)
             return
 
         filter_note = None
-        if not explicit_users and not chart_options.show_all:
-            filtered_monologue_stats_df, min_msg_threshold = stats_metrics.filter_active_users_by_messages(filtered_monologue_stats_df)
+        if not explicit_selection and not chart_options.show_all:
+            filtered_monologue_stats_df, min_msg_threshold = stats_metrics.filter_active_users_by_messages(
+                filtered_monologue_stats_df, grouping_col=grouping_col
+            )
             if min_msg_threshold > 0:
                 filter_note = f"≥ {min_msg_threshold} msgs"
 
@@ -768,8 +998,8 @@ class ChatCommands:
             update,
             context,
             df=filtered_monologue_stats_df,
-            selected_for_grouping=users,
-            grouping_col="final_username",
+            selected_for_grouping=selected_groups,
+            grouping_col=grouping_col,
             x_col="period",
             y_col=metric_col,
             title=text,
@@ -779,7 +1009,7 @@ class ChatCommands:
             numerator_col=None if is_acc else "word_count",
             denominator_col=None if is_acc else "message_count",
             filter_note=filter_note,
-            explicit_users=explicit_users,
+            explicit_users=explicit_selection,
         )
 
     async def cmd_likechart(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -790,7 +1020,12 @@ class ChatCommands:
             extra_aliases={"a": "all"},
         )
 
-        chat_df, reactions_df, command_args = self.preprocess_input(command_args, EmojiType.ALL)
+        chat_df, reactions_df, command_args = self.preprocess_input(
+            command_args,
+            EmojiType.ALL,
+            current_thread_id=self._current_thread_id(update),
+            group_by_topic_capable=True,
+        )
         if command_args.error != "":
             await core_utils.send_message(update, context, MessageType.TEXT, command_args.error)
             return
@@ -801,22 +1036,29 @@ class ChatCommands:
             return
 
         text = core_utils.generate_response_headline(command_args, label="Likechart")
-        users, explicit_users = self._resolve_chart_users(command_args)
+        if command_args.group_by_topic:
+            selected_users = core_utils.get_selected_users(command_args)
+            if selected_users:
+                reactions_df = reactions_df[reactions_df["reacted_to_username"].isin(selected_users)]
 
-        reaction_counts = charts.aggregate_daily_counts(reactions_df, "reacted_to_username", "reaction_count")
+        grouping_col, selected_groups, explicit_selection = self._resolve_chart_grouping(
+            command_args, reactions_df, user_grouping_col="reacted_to_username"
+        )
+
+        reaction_counts = charts.aggregate_daily_counts(reactions_df, grouping_col, "reaction_count")
         await self._send_generated_chart(
             update,
             context,
             df=reaction_counts,
-            selected_for_grouping=users,
-            grouping_col="reacted_to_username",
+            selected_for_grouping=selected_groups,
+            grouping_col=grouping_col,
             x_col="period",
             y_col="reaction_count",
             title=text,
             y_label="likes received daily",
             metric_kind=MetricKind.COUNT,
             chart_options=chart_options,
-            explicit_users=explicit_users,
+            explicit_users=explicit_selection,
         )
 
     async def cmd_command_usage(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -886,9 +1128,11 @@ class ChatCommands:
         )
 
     async def cmd_relationship_graph(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        command_args = CommandArgs(args=context.args, expected_args=[ArgType.USER, ArgType.PERIOD], optional=[True, True])
+        command_args = self._build_chat_command_args(context.args, expected_args=[ArgType.USER, ArgType.PERIOD], optional=[True, True])
 
-        chat_df, reactions_df, command_args = self.preprocess_input(command_args, EmojiType.ALL)
+        chat_df, reactions_df, command_args = self.preprocess_input(
+            command_args, EmojiType.ALL, current_thread_id=self._current_thread_id(update)
+        )
         if command_args.error != "":
             await core_utils.send_message(update, context, MessageType.TEXT, command_args.error)
             return
@@ -1034,17 +1278,36 @@ class ChatCommands:
         text = self.word_stats.wordstats_cmd_handler(filtered_ngram_dfs, command_args, text_filter)
         await core_utils.send_message(update, context, MessageType.MARKDOWN_TEXT, text)
 
-    def calculate_fun_metric(self, chat_df, reactions_df):
-        return stats_metrics.calculate_fun_metric(chat_df, reactions_df)
+    def calculate_fun_metric(
+        self,
+        chat_df,
+        reactions_df,
+        group_col: str = "final_username",
+        reactions_group_col: str = "reacted_to_username",
+    ):
+        return stats_metrics.calculate_fun_metric(chat_df, reactions_df, group_col=group_col, reactions_group_col=reactions_group_col)
 
-    def calculate_monologue_index_metric_periodized(self, chat_df, frequency="D"):
-        return stats_metrics.calculate_monologue_index_metric_periodized(chat_df, frequency=frequency)
+    def calculate_monologue_index_metric_periodized(self, chat_df, frequency="D", group_col: str = "final_username"):
+        return stats_metrics.calculate_monologue_index_metric_periodized(chat_df, frequency=frequency, group_col=group_col)
 
     def calculate_wholesome_metric(self, reactions_df):
         return stats_metrics.calculate_wholesome_metric(reactions_df)
 
-    def calculate_fun_metric_periodized(self, chat_df, reactions_df, frequency="D"):
-        return stats_metrics.calculate_fun_metric_periodized(chat_df, reactions_df, frequency=frequency)
+    def calculate_fun_metric_periodized(
+        self,
+        chat_df,
+        reactions_df,
+        frequency="D",
+        group_col: str = "final_username",
+        reactions_group_col: str = "reacted_to_username",
+    ):
+        return stats_metrics.calculate_fun_metric_periodized(
+            chat_df,
+            reactions_df,
+            frequency=frequency,
+            group_col=group_col,
+            reactions_group_col=reactions_group_col,
+        )
 
     async def cmd_play(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         command_args = CommandArgs(

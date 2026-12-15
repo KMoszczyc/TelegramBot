@@ -48,6 +48,7 @@ class TestOzjaszBot:
         assert "recap" in commands_map
         assert "rewind" in commands_map
         assert "sadrecap" in commands_map
+        assert "topicispamchart" in commands_map
 
         # Verify handlers and error handler were added
         assert mock_app.add_handlers.called

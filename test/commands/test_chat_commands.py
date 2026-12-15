@@ -80,7 +80,19 @@ def cwel_df():
 
 
 @pytest.fixture()
-def db(users_df, chat_df, reactions_df, cwel_df):
+def topics_df():
+    return pd.DataFrame(
+        [
+            (1, "General", pd.Timestamp("2025-01-01 00:00", tz=TIMEZONE), True),
+            (10, "🎮 Gry", pd.Timestamp("2025-01-05 00:00", tz=TIMEZONE), False),
+            (20, "🔥 Memy", pd.Timestamp("2025-01-05 00:00", tz=TIMEZONE), False),
+        ],
+        columns=["thread_id", "title", "created_at", "is_general"],
+    )
+
+
+@pytest.fixture()
+def db(users_df, chat_df, reactions_df, cwel_df, topics_df):
     class FakeDB:
         def __init__(self):
             self._tables = {
@@ -88,6 +100,7 @@ def db(users_df, chat_df, reactions_df, cwel_df):
                 Table.CLEANED_CHAT_HISTORY: chat_df,
                 Table.REACTIONS: reactions_df,
                 Table.CWEL: cwel_df,
+                Table.TOPICS: topics_df,
             }
             self._pending_ids: list[int] = []
 
@@ -1348,3 +1361,247 @@ async def test_btn_recap_callback_auto_shows_and_updates_viewer_across_media_tab
     await chat_commands.btn_recap_callback(update, context)
     query.answer.assert_awaited_once_with("Media file is no longer available on disk.")
     query.message.delete.assert_not_awaited()
+
+
+def _threaded_chat_and_reactions():
+    chat = pd.DataFrame(
+        [
+            (1, pd.Timestamp("2025-01-02 10:00", tz=TIMEZONE), 111, "user_a", "old pre-topic", None, ["👍"], [222], "text", pd.NA),
+            (
+                2,
+                pd.Timestamp("2025-01-06 10:00", tz=TIMEZONE),
+                111,
+                "user_a",
+                "general hello",
+                None,
+                ["👍", "😂"],
+                [222, 333],
+                "text",
+                pd.NA,
+            ),
+            (3, pd.Timestamp("2025-01-06 11:00", tz=TIMEZONE), 222, "user_b", "gry match", None, ["👍"], [111], "text", 10),
+            (4, pd.Timestamp("2025-01-06 12:00", tz=TIMEZONE), 111, "user_a", "/spamchart", None, ["😂"], [222], "text", 10),
+            (5, pd.Timestamp("2025-01-07 10:00", tz=TIMEZONE), 333, "user_c", "dank meme", None, ["❤️", "👍"], [111, 222], "text", 20),
+            (6, pd.Timestamp("2025-01-07 11:00", tz=TIMEZONE), 222, "user_b", "another meme", None, [], [], "image", 20),
+        ],
+        columns=[*CHAT_COLS, "thread_id"],
+    )
+    reactions = pd.DataFrame(
+        [
+            (1, pd.Timestamp("2025-01-02 10:05", tz=TIMEZONE), "user_a", "user_b", "old pre-topic", "👍"),
+            (2, pd.Timestamp("2025-01-06 10:05", tz=TIMEZONE), "user_a", "user_b", "general hello", "👍"),
+            (2, pd.Timestamp("2025-01-06 10:06", tz=TIMEZONE), "user_a", "user_c", "general hello", "😂"),
+            (3, pd.Timestamp("2025-01-06 11:05", tz=TIMEZONE), "user_b", "user_a", "gry match", "👍"),
+            (4, pd.Timestamp("2025-01-06 12:05", tz=TIMEZONE), "user_a", "user_b", "/spamchart", "😂"),
+            (5, pd.Timestamp("2025-01-07 10:05", tz=TIMEZONE), "user_c", "user_a", "dank meme", "❤️"),
+            (5, pd.Timestamp("2025-01-07 10:06", tz=TIMEZONE), "user_c", "user_b", "dank meme", "👍"),
+        ],
+        columns=REACTIONS_COLS,
+    )
+    return chat, reactions
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("args", "expected_selected", "expected_explicit", "expected_total_msgs"),
+    [
+        pytest.param([], {"Pre-topics", "General", "🎮 Gry", "🔥 Memy"}, False, 6, id="all_topics"),
+        pytest.param(["@user_a"], {"Pre-topics", "General", "🎮 Gry"}, False, 3, id="filtered_by_user"),
+        pytest.param(["--topici", "gry"], {"🎮 Gry"}, True, 2, id="single_topic_still_topic_grouped"),
+        pytest.param(["--topici", "gry,memy", "-nc"], {"🎮 Gry", "🔥 Memy"}, True, 3, id="two_topics_and_nocmd"),
+        pytest.param(["--nocmd"], {"Pre-topics", "General", "🎮 Gry", "🔥 Memy"}, False, 5, id="nocmd_excludes_slash_commands"),
+    ],
+)
+async def test_cmd_topicispamchart_variants(
+    mocker, chat_commands, update, context, args, expected_selected, expected_explicit, expected_total_msgs
+):
+    chat_df, reactions_df = _threaded_chat_and_reactions()
+    chat_commands.chat_df = chat_df
+    chat_commands.reactions_df = reactions_df
+    context.args = args
+
+    mock_plot = mocker.patch("src.commands.chat_commands.charts.generate_plot", return_value="/fake/chart.png")
+    mocker.patch("src.commands.chat_commands.core_utils.send_message", new_callable=AsyncMock)
+
+    await chat_commands.cmd_topicispamchart(update, context)
+
+    mock_plot.assert_called_once()
+    plot_df = mock_plot.call_args.args[0]
+    selected = set(mock_plot.call_args.args[1])
+    grouping_col = mock_plot.call_args.args[2]
+    assert grouping_col == "topic_name"
+    assert selected == expected_selected
+    assert mock_plot.call_args.kwargs["explicit_users"] is expected_explicit
+    assert int(plot_df["message_count"].sum()) == expected_total_msgs
+
+
+@pytest.mark.asyncio
+async def test_cmd_topicispamchart_invalid_view_and_unknown_topic(mocker, chat_commands, update, context):
+    chat_df, reactions_df = _threaded_chat_and_reactions()
+    chat_commands.chat_df = chat_df
+    chat_commands.reactions_df = reactions_df
+    mock_plot = mocker.patch("src.commands.chat_commands.charts.generate_plot", return_value="/fake/chart.png")
+
+    context.args = ["--view", "bogus"]
+    await chat_commands.cmd_topicispamchart(update, context)
+    mock_plot.assert_not_called()
+    assert "Invalid --view value" in sent_text(context)
+
+    context.args = ["--topici", "does_not_exist"]
+    await chat_commands.cmd_topicispamchart(update, context)
+    mock_plot.assert_not_called()
+    assert "Unknown topic(s)" in sent_text(context)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method_name", "args", "expected_grouping_col", "expected_selected"),
+    [
+        pytest.param(
+            "cmd_spamchart", ["--topici"], "topic_name", {"Pre-topics", "General", "🎮 Gry", "🔥 Memy"}, id="spamchart_bare_topici"
+        ),
+        pytest.param(
+            "cmd_spamchart",
+            ["--topici", "gry"],
+            "final_username",
+            {"user_a", "user_b", "user_c"},
+            id="spamchart_single_topic_groups_by_user",
+        ),
+        pytest.param(
+            "cmd_spamchart", ["--topici", "gry,memy"], "topic_name", {"🎮 Gry", "🔥 Memy"}, id="spamchart_two_topics_groups_by_topic"
+        ),
+        pytest.param("cmd_funchart", ["--topici"], "topic_name", {"Pre-topics", "General", "🎮 Gry", "🔥 Memy"}, id="funchart_bare_topici"),
+        pytest.param(
+            "cmd_funchart", ["--topici", "gry"], "final_username", {"user_a", "user_b", "user_c"}, id="funchart_single_topic_groups_by_user"
+        ),
+        pytest.param(
+            "cmd_likechart", ["--topici", "gry,memy"], "topic_name", {"🎮 Gry", "🔥 Memy"}, id="likechart_two_topics_groups_by_topic"
+        ),
+        pytest.param(
+            "cmd_likechart",
+            ["--topici", "gry"],
+            "reacted_to_username",
+            {"user_a", "user_b", "user_c"},
+            id="likechart_single_topic_groups_by_user",
+        ),
+        pytest.param(
+            "cmd_monologuechart",
+            ["--topici", "-a"],
+            "topic_name",
+            {"Pre-topics", "General", "🎮 Gry", "🔥 Memy"},
+            id="monologuechart_bare_topici",
+        ),
+        pytest.param(
+            "cmd_monologuechart",
+            ["--topici", "gry"],
+            "final_username",
+            {"user_a", "user_b", "user_c"},
+            id="monologuechart_single_topic_groups_by_user",
+        ),
+    ],
+)
+async def test_chart_commands_topici_grouping_behavior(
+    mocker, chat_commands, update, context, method_name, args, expected_grouping_col, expected_selected
+):
+    chat_df, reactions_df = _threaded_chat_and_reactions()
+    chat_commands.chat_df = chat_df
+    chat_commands.reactions_df = reactions_df
+    context.args = args
+
+    mock_plot = mocker.patch("src.commands.chat_commands.charts.generate_plot", return_value="/fake/chart.png")
+    mocker.patch("src.commands.chat_commands.core_utils.send_message", new_callable=AsyncMock)
+
+    await getattr(chat_commands, method_name)(update, context)
+
+    mock_plot.assert_called_once()
+    assert mock_plot.call_args.args[2] == expected_grouping_col
+    assert set(mock_plot.call_args.args[1]) == expected_selected
+
+
+@pytest.mark.asyncio
+async def test_cmd_fun_with_topici_and_nocmd(chat_commands, update, context):
+    chat_df, reactions_df = _threaded_chat_and_reactions()
+    chat_commands.chat_df = chat_df
+    chat_commands.reactions_df = reactions_df
+
+    # Bare --topici groups by topic
+    context.args = ["--topici", "-nc"]
+    await chat_commands.cmd_fun(update, context)
+    text = sent_text(context)
+    assert "🎮 Gry" in text
+    assert "🔥 Memy" in text
+    assert "no cmds" in text
+
+    # Single topic groups by user (only users active in 🎮 Gry without commands -> user_b)
+    context.args = ["--topici", "gry", "--nocmd"]
+    await chat_commands.cmd_fun(update, context)
+    text_single = sent_text(context)
+    assert "user\\_b" in text_single or "user_b" in text_single
+    assert "user\\_a" not in text_single and "user_a" not in text_single
+
+
+@pytest.mark.asyncio
+async def test_filter_only_commands_with_topici_and_nocmd(mocker, chat_commands, update, context):
+    chat_df, reactions_df = _threaded_chat_and_reactions()
+    chat_commands.chat_df = chat_df
+    chat_commands.reactions_df = reactions_df
+    mock_send = mocker.patch("src.commands.chat_commands.core_utils.send_message", new_callable=AsyncMock)
+
+    # Bare --topici on cmd_messages_by_reactions uses current thread_id (10 -> 🎮 Gry)
+    update.message.message_thread_id = 10
+    context.args = ["--topici", "--nocmd"]
+    await chat_commands.cmd_messages_by_reactions(update, context)
+    msg_text = mock_send.call_args.args[3]
+    assert "gry match" in msg_text
+    assert "/spamchart" not in msg_text
+    assert "dank meme" not in msg_text
+
+    # Explicit --topic on cmd_summary also filters shifted_chat_df
+    update.message.message_thread_id = None
+    context.args = ["--topic", "memy", "-nc"]
+    mock_summary = mocker.patch("src.commands.chat_commands.chat_summary.generate_chat_summary", return_value=("ok", "/fake/sum.png"))
+    await chat_commands.cmd_summary(update, context)
+    mock_summary.assert_called_once()
+    filtered_chat_arg = mock_summary.call_args.args[0]
+    shifted_chat_arg = mock_summary.call_args.args[2]
+    assert set(filtered_chat_arg["message_id"]) == {5, 6}
+    assert set(shifted_chat_arg["message_id"]).issubset({5, 6})
+
+    # Bare --topici on cmd_wholesome filters to current thread (None -> General)
+    context.args = ["--topici"]
+    await chat_commands.cmd_wholesome(update, context)
+    wholesome_text = mock_send.call_args.args[3]
+    assert r"\[topic\: General\]" in wholesome_text
+
+    # Explicit --topici on cmd_recap filters session messages
+    context.args = ["--topici", "gry", "--nocmd"]
+    await chat_commands.cmd_recap(update, context)
+    recap_text = mock_send.call_args.args[3]
+    assert "🎮 Gry" in recap_text
+
+    # Explicit --topici on cmd_last_messages
+    context.args = ["--topici", "gry", "--nocmd", "@user_b", "5"]
+    await chat_commands.cmd_last_messages(update, context)
+    assert "gry match" in mock_send.call_args.args[3]
+
+    # Explicit --topici on cmd_relationship_graph
+    context.args = ["--topici", "memy"]
+    mock_graph = mocker.patch("src.commands.chat_commands.charts.create_bidirectional_relationship_graph", return_value="/fake/g.png")
+    await chat_commands.cmd_relationship_graph(update, context)
+    mock_graph.assert_called_once()
+    assert set(mock_graph.call_args.args[0]["message_id"]) == {5}
+
+
+@pytest.mark.asyncio
+async def test_chat_commands_update_reloads_topics(chat_commands, db):
+    new_topics = pd.DataFrame(
+        [
+            {"thread_id": 1, "title": "General", "created_at": pd.Timestamp("2025-01-01 00:00", tz=TIMEZONE), "is_general": True},
+            {"thread_id": 10, "title": "Renamed Gry", "created_at": pd.Timestamp("2025-01-05 00:00", tz=TIMEZONE), "is_general": False},
+        ]
+    )
+    db._tables[Table.TOPICS] = new_topics
+
+    await chat_commands.update()
+
+    assert "Renamed Gry" in chat_commands.topics_df["title"].tolist()

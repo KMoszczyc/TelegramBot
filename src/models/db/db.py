@@ -3,6 +3,7 @@ import logging
 import sqlite3
 from collections.abc import Sequence
 
+import numpy as np
 import pandas as pd
 
 import src.core.utils as core_utils
@@ -99,8 +100,46 @@ class DB:
         for col in datetime_columns:
             if col not in df.columns:
                 continue
+            if df.empty:
+                df[col] = pd.Series(dtype=f"datetime64[ns, {TIMEZONE}]")
+                continue
             df[col] = pd.to_datetime(df[col], utc=True).dt.tz_convert(TIMEZONE).astype(f"datetime64[ns, {TIMEZONE}]")
         return df
+
+    def _normalize_nullable_ints(self, df: pd.DataFrame, int_columns: list[str]) -> pd.DataFrame:
+        """Ensure nullable integer columns use pandas Int64 dtype rather than float64."""
+        for col in int_columns:
+            if col not in df.columns:
+                continue
+            df[col] = pd.to_numeric(df[col], errors="coerce").astype("Int64")
+        return df
+
+    def _deserialize_df(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Apply standard list, datetime, boolean, and nullable int deserialization."""
+        df = self.deserialize_lists(df, ["reaction_emojis", "reaction_user_ids", "nicknames"])
+        df = self.deserialize_datetimes(df, ["timestamp", "created_at"])
+        df = self.deserialize_bools(df, ["success", "is_general"])
+        df = self._normalize_nullable_ints(df, ["thread_id"])
+        return df
+
+    @staticmethod
+    def _to_sqlite_row(row: tuple) -> tuple:
+        """Convert pandas NA/NaN and numpy scalars in a tuple row into sqlite3-compatible Python values."""
+        cleaned = []
+        for value in row:
+            if isinstance(value, list | dict | bytes | bytearray):
+                cleaned.append(value)
+            elif pd.isna(value):
+                cleaned.append(None)
+            elif isinstance(value, np.integer):
+                cleaned.append(int(value))
+            elif isinstance(value, np.floating):
+                cleaned.append(float(value))
+            elif isinstance(value, np.bool_):
+                cleaned.append(bool(value))
+            else:
+                cleaned.append(value)
+        return tuple(cleaned)
 
     def deserialize_bools(self, df: pd.DataFrame, bool_columns: list[str]) -> pd.DataFrame:
         """Convert integer columns back to boolean values.
@@ -177,6 +216,11 @@ class DB:
                 df_copy = self.serialize_datetimes(df_copy, ["timestamp"])
                 if table == Table.CREDIT_HISTORY:
                     df_copy = self.bool_to_int(df_copy, "success")
+            case Table.TOPICS:
+                if "created_at" in df_copy.columns:
+                    df_copy = self.serialize_datetimes(df_copy, ["created_at"])
+                if "is_general" in df_copy.columns:
+                    df_copy = self.bool_to_int(df_copy, "is_general")
             case _:
                 # default: no special handling
                 pass
@@ -215,7 +259,8 @@ class DB:
             VALUES ({placeholders})
         """
 
-        self.conn.executemany(sql, df.itertuples(index=False, name=None))
+        rows = (self._to_sqlite_row(row) for row in df.itertuples(index=False, name=None))
+        self.conn.executemany(sql, rows)
         self.conn.commit()
 
     def upsert_dataframe(self, df: pd.DataFrame, table: Table) -> None:
@@ -248,7 +293,8 @@ class DB:
             VALUES ({placeholders})
             ON CONFLICT(message_id) DO UPDATE SET {", ".join(update_assignments)}
         """
-        self.conn.executemany(sql, df.itertuples(index=False, name=None))
+        rows = (self._to_sqlite_row(row) for row in df.itertuples(index=False, name=None))
+        self.conn.executemany(sql, rows)
         self.conn.commit()
 
     def replace_reactions_for_messages(self, reactions_df: pd.DataFrame, message_ids: list[int]) -> None:
@@ -290,9 +336,7 @@ class DB:
             DataFrame with properly deserialized data types
         """
         df = pd.read_sql_query(f"SELECT * FROM {table.value}", self.conn)
-        df = self.deserialize_lists(df, ["reaction_emojis", "reaction_user_ids", "nicknames"])
-        df = self.deserialize_datetimes(df, ["timestamp"])
-        df = self.deserialize_bools(df, ["success"])
+        df = self._deserialize_df(df)
 
         if table == Table.USERS:
             df = df.set_index("user_id")
@@ -324,10 +368,7 @@ class DB:
             self.conn,
             params=message_ids,
         )
-        df = self.deserialize_lists(df, ["reaction_emojis", "reaction_user_ids", "nicknames"])
-        df = self.deserialize_datetimes(df, ["timestamp"])
-        df = self.deserialize_bools(df, ["success"])
-        return df
+        return self._deserialize_df(df)
 
     def get_ocr_statuses_for_ids(self, message_ids: list[int]) -> dict[int, str | None]:
         """Return stored ocr_status values keyed by message_id for the requested messages."""
@@ -378,6 +419,29 @@ class DB:
             self.conn.executemany(
                 "INSERT OR IGNORE INTO updated_message_ids (message_id) VALUES (?)",
                 ((int(mid),) for _, _, mid in results),
+            )
+            self.conn.execute("COMMIT")
+        except Exception:
+            if self.conn.in_transaction:
+                self.conn.execute("ROLLBACK")
+            raise
+
+    def update_thread_ids(self, updates: list[tuple[int | None, int]]) -> None:
+        """Persist (thread_id, message_id) to both chat tables and mark updated IDs."""
+        if not updates:
+            return
+
+        normalized = [(int(tid) if tid is not None else None, int(mid)) for tid, mid in updates]
+        self.conn.execute("BEGIN")
+        try:
+            for table in (Table.CHAT_HISTORY, Table.CLEANED_CHAT_HISTORY):
+                self.conn.executemany(
+                    f"UPDATE {table.value} SET thread_id = ? WHERE message_id = ?",
+                    normalized,
+                )
+            self.conn.executemany(
+                "INSERT OR IGNORE INTO updated_message_ids (message_id) VALUES (?)",
+                ((mid,) for _, mid in normalized),
             )
             self.conn.execute("COMMIT")
         except Exception:
