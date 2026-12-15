@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 
 import src.core.utils as core_utils
-from src.config.constants import TIMEZONE
+from src.config.constants import SQLITE_IN_CHUNK_SIZE, TIMEZONE
 from src.config.enums import DBSaveMode, OCRStatus, Table
 from src.config.paths import (
     CHAT_HISTORY_PATH,
@@ -351,23 +351,61 @@ class DB:
         )
         self.conn.commit()
 
+    def get_updated_message_ids(self) -> list[int]:
+        """Return pending message IDs from updated_message_ids without deleting them."""
+        rows = self.conn.execute("SELECT message_id FROM updated_message_ids").fetchall()
+        return [int(row[0]) for row in rows]
+
+    def clear_updated_message_ids(self, message_ids: list[int], chunk_size: int = SQLITE_IN_CHUNK_SIZE) -> None:
+        """Delete the specified message IDs from updated_message_ids in chunks."""
+        if not message_ids:
+            return
+        unique_ids = list(dict.fromkeys(int(mid) for mid in message_ids))
+        effective_chunk_size = max(1, int(chunk_size))
+        self.conn.execute("BEGIN")
+        try:
+            for start in range(0, len(unique_ids), effective_chunk_size):
+                chunk = unique_ids[start : start + effective_chunk_size]
+                placeholders = ", ".join("?" for _ in chunk)
+                self.conn.execute(f"DELETE FROM updated_message_ids WHERE message_id IN ({placeholders})", chunk)
+            self.conn.execute("COMMIT")
+        except Exception:
+            if self.conn.in_transaction:
+                self.conn.execute("ROLLBACK")
+            raise
+
     def pop_updated_message_ids(self) -> list[int]:
         """Atomically read and clear the updated_message_ids table."""
-        with self.conn:
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
             rows = self.conn.execute("SELECT message_id FROM updated_message_ids").fetchall()
             self.conn.execute("DELETE FROM updated_message_ids")
-        return [row[0] for row in rows]
+            self.conn.execute("COMMIT")
+        except Exception:
+            if self.conn.in_transaction:
+                self.conn.execute("ROLLBACK")
+            raise
+        return [int(row[0]) for row in rows]
 
-    def load_rows_by_message_ids(self, table: Table, message_ids: list[int]) -> pd.DataFrame:
-        """Load specific rows from a table by message_id. Applies the same deserialization as load_table."""
+    def load_rows_by_message_ids(self, table: Table, message_ids: list[int], chunk_size: int = SQLITE_IN_CHUNK_SIZE) -> pd.DataFrame:
+        """Load specific rows from a table by message_id in safe SQLite chunks."""
         if not message_ids:
             return pd.DataFrame()
-        placeholders = ", ".join("?" for _ in message_ids)
-        df = pd.read_sql_query(
-            f"SELECT * FROM {table.value} WHERE message_id IN ({placeholders})",
-            self.conn,
-            params=message_ids,
-        )
+        unique_ids = list(dict.fromkeys(int(mid) for mid in message_ids))
+        effective_chunk_size = max(1, int(chunk_size))
+        frames: list[pd.DataFrame] = []
+        for start in range(0, len(unique_ids), effective_chunk_size):
+            chunk = unique_ids[start : start + effective_chunk_size]
+            placeholders = ", ".join("?" for _ in chunk)
+            frame = pd.read_sql_query(
+                f"SELECT * FROM {table.value} WHERE message_id IN ({placeholders})",
+                self.conn,
+                params=chunk,
+            )
+            frames.append(frame)
+
+        non_empty = [frame for frame in frames if not frame.empty]
+        df = pd.concat(non_empty, ignore_index=True) if non_empty else frames[0]
         return self._deserialize_df(df)
 
     def get_ocr_statuses_for_ids(self, message_ids: list[int]) -> dict[int, str | None]:
@@ -426,24 +464,43 @@ class DB:
                 self.conn.execute("ROLLBACK")
             raise
 
-    def update_thread_ids(self, updates: list[tuple[int | None, int]]) -> None:
-        """Persist (thread_id, message_id) to both chat tables and mark updated IDs."""
+    def update_thread_ids(self, updates: list[tuple[int | None, int]]) -> int:
+        """Persist changed thread_ids to both chat tables and mark changed cleaned IDs."""
         if not updates:
-            return
+            return 0
 
-        normalized = [(int(tid) if tid is not None else None, int(mid)) for tid, mid in updates]
+        by_mid = {int(mid): (int(tid) if tid is not None else None) for tid, mid in updates}
+        all_mids = list(by_mid.keys())
+        diff_params = [(tid, mid, tid) for mid, tid in by_mid.items()]
+
         self.conn.execute("BEGIN")
         try:
+            existing_cleaned: dict[int, int | None] = {}
+            for start in range(0, len(all_mids), SQLITE_IN_CHUNK_SIZE):
+                chunk = all_mids[start : start + SQLITE_IN_CHUNK_SIZE]
+                placeholders = ", ".join("?" for _ in chunk)
+                rows = self.conn.execute(
+                    f"SELECT message_id, thread_id FROM {Table.CLEANED_CHAT_HISTORY.value} WHERE message_id IN ({placeholders})",
+                    chunk,
+                ).fetchall()
+                for mid, tid in rows:
+                    existing_cleaned[int(mid)] = int(tid) if tid is not None else None
+
+            changed_cleaned_ids = [mid for mid, existing_tid in existing_cleaned.items() if existing_tid != by_mid[mid]]
+
             for table in (Table.CHAT_HISTORY, Table.CLEANED_CHAT_HISTORY):
                 self.conn.executemany(
-                    f"UPDATE {table.value} SET thread_id = ? WHERE message_id = ?",
-                    normalized,
+                    f"UPDATE {table.value} SET thread_id = ? WHERE message_id = ? AND thread_id IS NOT ?",
+                    diff_params,
                 )
-            self.conn.executemany(
-                "INSERT OR IGNORE INTO updated_message_ids (message_id) VALUES (?)",
-                ((mid,) for _, mid in normalized),
-            )
+
+            if changed_cleaned_ids:
+                self.conn.executemany(
+                    "INSERT OR IGNORE INTO updated_message_ids (message_id) VALUES (?)",
+                    ((mid,) for mid in changed_cleaned_ids),
+                )
             self.conn.execute("COMMIT")
+            return len(changed_cleaned_ids)
         except Exception:
             if self.conn.in_transaction:
                 self.conn.execute("ROLLBACK")

@@ -612,3 +612,357 @@ def test_generate_plot_explicit_users_shows_all_selected(tmp_path, monkeypatch, 
     assert Path(path).exists()
     assert Path(path).stat().st_size > 0
     assert plt.get_fignums() == []
+
+
+@pytest.mark.parametrize(
+    ("label", "max_chars", "expected"),
+    [
+        pytest.param("Ozjasz, Boczek, Bartosiak", 25, "Ozjasz, Boczek, Bartosiak", id="exact_full_length"),
+        pytest.param("Ozjasz, Boczek, Bartosiak", 12, "Ozjasz", id="mid_word_backs_up_and_strips_comma"),
+        pytest.param("Króliki i koty i pieski", 15, "Króliki i koty", id="exact_word_boundary_at_space"),
+        pytest.param("Alpha - Beta Gamma", 10, "Alpha", id="strips_trailing_dash_separator"),
+        pytest.param("SuperLongSingleWordWithoutSpaces", 12, "SuperLongSin", id="single_word_falls_back_to_char_cut"),
+        pytest.param("   Leading", 4, "   L", id="whitespace_only_before_word_keeps_prefix"),
+    ],
+)
+def test_trim_prefix_to_word_boundary(label, max_chars, expected):
+    assert chart_theme._trim_prefix_to_word_boundary(label, max_chars) == expected
+
+
+@pytest.mark.parametrize(
+    ("label", "suffix", "max_width_px", "expect_truncated", "expect_suffix_preserved"),
+    [
+        pytest.param("General", " · avg 44.8/d", 360.0, False, True, id="short_unchanged"),
+        pytest.param(
+            "Ozjasz, Boczek, Bartosiak, Wałęsa, Ferdek, Paździoch, Tusk",
+            " · avg 22.5/d",
+            320.0,
+            True,
+            True,
+            id="multi_word_truncated_with_suffix",
+        ),
+        pytest.param(
+            "SingleSuperLongUnbrokenTopicIdentifierName1234567890",
+            " (10.0/d)",
+            220.0,
+            True,
+            True,
+            id="single_word_fallback_keeps_suffix",
+        ),
+        pytest.param("Very long topic name", " · avg 9999.9/d", 65.0, True, False, id="tight_width_falls_back_to_full_string"),
+        pytest.param("General", " · avg 44.8/d", 0.0, True, False, id="zero_width_returns_empty"),
+    ],
+)
+def test_fit_text_artist_to_width(label, suffix, max_width_px, expect_truncated, expect_suffix_preserved):
+    fig, _ = plt.subplots(figsize=(6, 3))
+    try:
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        artist = fig.text(0.1, 0.5, "", fontsize=9.5, fontweight="bold")
+        result = chart_theme.fit_text_artist_to_width(artist, label, suffix, max_width_px, renderer)
+
+        if max_width_px <= 0:
+            assert result == ""
+            assert artist.get_text() == ""
+            return
+
+        assert artist.get_text() == result
+        assert artist.get_window_extent(renderer=renderer).width <= max_width_px + 1.0
+        if expect_truncated:
+            assert result.endswith(suffix) if expect_suffix_preserved else result.endswith("…")
+            assert "…" in result
+            if expect_suffix_preserved and " " in label:
+                prefix_before_ellipsis = result[: result.index("…")]
+                if prefix_before_ellipsis:
+                    next_char = label[len(prefix_before_ellipsis)]
+                    assert next_char.isspace() or next_char in ",;:-"
+        else:
+            assert result == f"{label}{suffix}"
+    finally:
+        plt.close(fig)
+
+
+@pytest.mark.parametrize(
+    ("items", "expected_rows", "expected_truncated_indices"),
+    [
+        pytest.param(
+            [("alice", " (10.0/d)"), ("bob", " (8.00/d)"), ("carol", " (5.00/d)"), ("dave", " (2.00/d)")],
+            1,
+            set(),
+            id="short_labels_stay_4_cols_untouched",
+        ),
+        pytest.param(
+            [
+                ("General", " (54.3/d)"),
+                ("Ozjasz, Boczek, Bartosiak, Wałęsa, Ferdek, Paździoch, Tusk", " (52.0/d)"),
+                ("Mieszkalnictwo i wykończeniówka", " (9.77/d)"),
+                ("Nintendo i inne (chujowe) gry", " (8.00/d)"),
+                ("Trumpy, Rachonie, Tuski, telewizje Republika", " (7.52/d)"),
+                ("Absolute cinema", " (5.90/d)"),
+                ("Others", " (25.1/d)"),
+            ],
+            3,
+            {1, 4},
+            id="mixed_polish_topics_trim_only_longest",
+        ),
+    ],
+)
+def test_place_top_legend_adaptive_truncation(items, expected_rows, expected_truncated_indices):
+    fig, ax = plt.subplots(figsize=(11, 5.8))
+    try:
+        handles = [plt.Line2D([0], [0]) for _ in items]
+        suffixes = [suf for _, suf in items]
+        labels = [f"{name}{suf}" for name, suf in items]
+
+        rows = chart_theme.place_top_legend(
+            fig,
+            handles,
+            labels,
+            max_cols=4,
+            has_subtitle=True,
+            left=0.08,
+            right=0.97,
+            label_suffixes=suffixes,
+        )
+        assert rows == expected_rows
+        assert fig.texts == []
+
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        avail_right_px = 0.97 * fig.get_figwidth() * fig.dpi
+        legend_bbox = fig.legends[0].get_window_extent(renderer=renderer)
+        assert legend_bbox.x1 <= avail_right_px + 2.0
+
+        rendered_texts = [t.get_text() for t in fig.legends[0].get_texts()]
+        for idx, (name, suf) in enumerate(items):
+            expected_full = f"{name}{suf}"
+            if idx in expected_truncated_indices:
+                match = [txt for txt in rendered_texts if txt.endswith(suf) and "…" in txt]
+                assert len(match) == 1
+                assert len(match[0]) < len(expected_full)
+            else:
+                assert expected_full in rendered_texts
+    finally:
+        plt.close(fig)
+
+
+@pytest.mark.parametrize(
+    ("labels", "suffixes"),
+    [
+        pytest.param(
+            ["General", "Ozjasz, Boczek, Bartosiak, Wałęsa, Ferdek, Paździoch, Tusk"],
+            None,
+            id="plain_labels",
+        ),
+        pytest.param(
+            ["General", "Nieruchomości / Budownictwo i wykończeniówka długi opis"],
+            [" (54.3/d)", " (16.3/d)"],
+            id="labels_with_stat_suffixes",
+        ),
+    ],
+)
+def test_constrain_yaxis_labels_persists_through_save(tmp_path, labels, suffixes):
+    fig, ax = plt.subplots(figsize=(11.5, 4.5))
+    try:
+        ax.barh(range(len(labels)), [10.0] * len(labels))
+        ax.set_yticks(range(len(labels)))
+        initial = [f"{lbl}{suffixes[i]}" if suffixes else lbl for i, lbl in enumerate(labels)]
+        ax.set_yticklabels(initial, fontsize=9)
+        fig.subplots_adjust(left=0.19, right=0.92)
+
+        fitted = chart_theme.constrain_yaxis_labels(fig, ax, labels, suffixes=suffixes, fontsize=9)
+        assert fig.texts == []
+        assert len(fitted) == len(labels)
+
+        saved = chart_theme.save_figure(fig, str(tmp_path / "yaxis_fit.png"))
+        assert Path(saved).exists()
+
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        tick_texts = [t.get_text() for t in ax.get_yticklabels()]
+        assert tick_texts == fitted
+        for tick in ax.get_yticklabels():
+            assert tick.get_window_extent(renderer=renderer).x0 >= 0.0
+        if suffixes:
+            for tick_txt, suf in zip(tick_texts, suffixes, strict=True):
+                assert tick_txt.endswith(suf)
+    finally:
+        plt.close(fig)
+
+
+@pytest.mark.parametrize(
+    ("metric_kind", "group_names"),
+    [
+        pytest.param(
+            MetricKind.COUNT,
+            ["General"],
+            id="count_1_col",
+        ),
+        pytest.param(
+            MetricKind.COUNT,
+            [
+                "General",
+                "Ozjasz, Boczek, Bartosiak, Wałęsa, Ferdek, Paździoch, Tusk i pozostali",
+                "Nieruchomości / Budownictwo i wykończeniówka bardzo długi temat",
+                "Króliki i koty i pieski i ptaki i inne zwierzaki domowe",
+            ],
+            id="count_2_col",
+        ),
+        pytest.param(
+            MetricKind.COUNT,
+            [
+                "General",
+                "Ozjasz, Boczek, Bartosiak, Wałęsa, Ferdek, Paździoch, Tusk i pozostali",
+                "Nieruchomości / Budownictwo i wykończeniówka bardzo długi temat",
+                "Robota",
+                "Nintendo i inne (chujowe) gry",
+                "Smrodzimy",
+                "Jedzeniowa",
+                "Pedalarze",
+                "Nosal promocja!",
+                "Króliki i koty i pieski i ptaki i inne zwierzaki domowe",
+                "Absolute cinema",
+            ],
+            id="count_3_col",
+        ),
+        pytest.param(
+            MetricKind.RATIO,
+            [
+                "General",
+                "Ozjasz, Boczek, Bartosiak, Wałęsa, Ferdek, Paździoch, Tusk i pozostali",
+                "Nieruchomości / Budownictwo i wykończeniówka bardzo długi temat",
+                "Króliki i koty i pieski i ptaki i inne zwierzaki domowe",
+            ],
+            id="ratio_2_col_with_ranking_strip",
+        ),
+        pytest.param(
+            MetricKind.RATIO,
+            [f"Bardzo długi temat numer {i} z wieloma słowami do ucięcia" for i in range(11)],
+            id="ratio_3_col_with_ranking_strip",
+        ),
+    ],
+)
+def test_generate_small_multiples_constrains_long_titles(tmp_path, metric_kind, group_names):
+    dates = pd.date_range("2025-01-01", periods=30, freq="D")
+    rows = []
+    for ts in dates:
+        for idx, name in enumerate(group_names):
+            msg_cnt = 10 + idx * 3
+            react_cnt = (idx + 1) * 5
+            val = float(react_cnt) / float(msg_cnt) if metric_kind == MetricKind.RATIO else float(msg_cnt)
+            rows.append((ts.to_period("D"), name, msg_cnt, react_cnt, val))
+
+    df = pd.DataFrame(rows, columns=["period", "topic_name", "message_count", "reaction_count", "val"])
+    pre = charts.preprocess_df_for_ploting(df, "topic_name", group_names, "period")
+    wide = charts.prepare_wide_time_series(pre, "topic_name", "val", metric_kind)
+    num_wide = (
+        charts.prepare_wide_sum(pre, "topic_name", "reaction_count", wide.index, wide.columns) if metric_kind == MetricKind.RATIO else None
+    )
+    den_wide = (
+        charts.prepare_wide_sum(pre, "topic_name", "message_count", wide.index, wide.columns) if metric_kind == MetricKind.RATIO else None
+    )
+
+    fig = charts.generate_small_multiples_plot(
+        wide,
+        "D",
+        "Daily",
+        "Topic chart",
+        "time",
+        "funratio" if metric_kind == MetricKind.RATIO else "messages daily",
+        metric_kind,
+        top_n=12,
+        show_all=False,
+        explicit_top=False,
+        num_wide=num_wide,
+        den_wide=den_wide,
+    )
+    try:
+        saved = chart_theme.save_figure(fig, str(tmp_path / "grid.png"))
+        assert Path(saved).exists()
+
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        visible_axes = [ax for ax in fig.get_axes() if ax.get_visible()]
+
+        if metric_kind == MetricKind.RATIO and len(group_names) > 1:
+            bar_ax, panel_axes = visible_axes[0], visible_axes[1:]
+            for tick in bar_ax.get_yticklabels():
+                assert tick.get_window_extent(renderer=renderer).x0 >= 0.0
+        else:
+            panel_axes = visible_axes
+
+        for ax in panel_axes:
+            ax_bbox = ax.get_window_extent(renderer=renderer)
+            left_title = ax._left_title
+            left_bbox = left_title.get_window_extent(renderer=renderer)
+            assert left_bbox.x1 <= ax_bbox.x1 + 1.0
+
+            left_txt = left_title.get_text()
+            if metric_kind == MetricKind.COUNT:
+                assert "/d" in left_txt
+            right_txt = ax.get_title(loc="right")
+            if right_txt:
+                right_bbox = ax._right_title.get_window_extent(renderer=renderer)
+                assert left_bbox.x1 < right_bbox.x0
+
+        if "General" in group_names:
+            assert any(ax.get_title(loc="left").startswith("General ·") for ax in panel_axes)
+    finally:
+        plt.close(fig)
+
+
+@pytest.mark.parametrize(
+    ("view", "metric_kind"),
+    [
+        pytest.param(ChartView.STACKED, MetricKind.COUNT, id="stacked_legend"),
+        pytest.param(ChartView.LINE, MetricKind.COUNT, id="line_legend"),
+        pytest.param(ChartView.HEATMAP, MetricKind.COUNT, id="heatmap_yaxis"),
+    ],
+)
+def test_other_charts_constrain_long_labels(tmp_path, view, metric_kind):
+    topics = [
+        "General",
+        "Ozjasz, Boczek, Bartosiak, Wałęsa, Ferdek, Paździoch, Tusk",
+        "Mieszkalnictwo i wykończeniówka",
+        "Nintendo i inne (chujowe) gry",
+        "Trumpy, Rachonie, Tuski, telewizje Republika",
+        "Absolute cinema",
+        "Bardzo długi temat dodatkowy z mnóstwem słów do przycięcia",
+    ]
+    dates = pd.date_range("2025-01-01", periods=20, freq="D")
+    rows = [(ts.to_period("D"), topic, (len(topics) - idx) * 5) for ts in dates for idx, topic in enumerate(topics)]
+    df = pd.DataFrame(rows, columns=["period", "topic_name", "val"])
+    pre = charts.preprocess_df_for_ploting(df, "topic_name", topics, "period")
+    wide = charts.prepare_wide_time_series(pre, "topic_name", "val", metric_kind)
+
+    if view == ChartView.STACKED:
+        fig = charts.generate_stacked_plot(wide, "D", "Daily", "Topic spamchart", "time", "messages daily", top_n=6, show_all=False)
+    elif view == ChartView.LINE:
+        fig = charts.generate_line_plot(
+            wide, "D", "Daily", "Topic spamchart", "time", "messages daily", metric_kind, top_n=6, show_all=False
+        )
+    else:
+        fig = charts.generate_heatmap_plot(
+            wide, "D", "Daily", "Topic spamchart", "time", "messages daily", metric_kind, top_n=6, show_all=False, explicit_top=False
+        )
+
+    try:
+        saved = chart_theme.save_figure(fig, str(tmp_path / f"{view.value}.png"))
+        assert Path(saved).exists()
+
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        if view in (ChartView.STACKED, ChartView.LINE):
+            assert len(fig.legends) == 1
+            legend_bbox = fig.legends[0].get_window_extent(renderer=renderer)
+            assert legend_bbox.x1 <= 0.97 * fig.get_figwidth() * fig.dpi + 2.0
+            texts = [t.get_text() for t in fig.legends[0].get_texts()]
+            assert all("/d)" in txt for txt in texts)
+            assert any(txt.startswith("General (") for txt in texts)
+        else:
+            ax = fig.get_axes()[0]
+            for tick in ax.get_yticklabels():
+                assert tick.get_window_extent(renderer=renderer).x0 >= 0.0
+                assert "/d)" in tick.get_text()
+    finally:
+        plt.close(fig)

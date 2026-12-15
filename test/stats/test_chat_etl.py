@@ -294,3 +294,92 @@ class TestChatETLTopics:
         assert topics_tbl.loc[10, "title"] == "🎮 Gry"
         assert int(db.load_table(Table.CLEANED_CHAT_HISTORY).set_index("message_id").loc[401, "thread_id"]) == 10
         assert db.pop_updated_message_ids() == [401]
+
+        # Re-running backfill with unchanged thread_ids should be a no-op
+        assert etl.backfill_topics(batch_size=1) == 0
+        assert db.pop_updated_message_ids() == []
+
+    @pytest.mark.parametrize(
+        ("topics_list", "days", "full_history", "expected_since"),
+        [
+            pytest.param(
+                [
+                    {"thread_id": 1, "title": "General", "created_at": datetime(2025, 1, 1, tzinfo=UTC), "is_general": True},
+                    {"thread_id": 10, "title": "Gry", "created_at": datetime(2025, 6, 10, 12, 0, tzinfo=UTC), "is_general": False},
+                    {"thread_id": 11, "title": "Polityka", "created_at": datetime(2025, 8, 1, 0, 0, tzinfo=UTC), "is_general": False},
+                ],
+                None,
+                False,
+                datetime(2025, 6, 9, 12, 0, tzinfo=UTC),
+                id="auto_bound_to_earliest_non_general_minus_1d",
+            ),
+            pytest.param(
+                [
+                    {"thread_id": 1, "title": "General", "created_at": datetime(2025, 1, 1, tzinfo=UTC), "is_general": True},
+                    {"thread_id": 10, "title": "Gry", "created_at": datetime(2025, 6, 10, 12, 0, tzinfo=UTC), "is_general": False},
+                ],
+                None,
+                True,
+                None,
+                id="full_history_overrides_auto_bound",
+            ),
+            pytest.param(
+                [
+                    {"thread_id": 10, "title": "Gry", "created_at": datetime(2025, 6, 10, 12, 0, tzinfo=UTC), "is_general": False},
+                ],
+                7,
+                False,
+                None,
+                id="explicit_days_disables_since",
+            ),
+            pytest.param(
+                [
+                    {"thread_id": 1, "title": "General", "created_at": datetime(2025, 1, 1, tzinfo=UTC), "is_general": True},
+                ],
+                None,
+                False,
+                None,
+                id="no_non_general_topics_falls_back_to_full_history",
+            ),
+        ],
+    )
+    def test_backfill_topics_window_resolution(self, etl_env, topics_list, days, full_history, expected_since):
+        etl, _, api_handler = etl_env
+        api_handler.get_forum_topics.return_value = topics_list
+        api_handler.get_message_thread_ids.return_value = []
+
+        etl.backfill_topics(days=days, full_history=full_history)
+
+        call_kwargs = api_handler.get_message_thread_ids.call_args.kwargs
+        assert call_kwargs["days"] == days
+        assert call_kwargs["since"] == expected_since
+
+    def test_backfill_topics_streams_batches_and_skips_unchanged(self, etl_env):
+        etl, db, api_handler = etl_env
+        msgs = [_make_message(501, text="a"), _make_message(502, text="b"), _make_message(503, text="c")]
+        api_handler.get_chat_history.return_value = (msgs, [MessageType.TEXT] * 3)
+        api_handler.get_reactions.return_value = {}
+        latest = etl.download_chat_history(1)
+        etl.clean_chat_history(latest)
+        db.pop_updated_message_ids()
+
+        api_handler.get_forum_topics.return_value = [
+            {"thread_id": 10, "title": "Gry", "created_at": datetime(2025, 1, 5, tzinfo=UTC), "is_general": False},
+        ]
+
+        def stream_batches(*, days, since, batch_size, on_batch):
+            assert batch_size == 2
+            on_batch([(10, 501), (None, 502)])
+            on_batch([(20, 503)])
+            return []
+
+        api_handler.get_message_thread_ids.side_effect = stream_batches
+
+        updated_count = etl.backfill_topics(batch_size=2)
+
+        assert updated_count == 2
+        assert sorted(db.pop_updated_message_ids()) == [501, 503]
+        stored = db.load_table(Table.CLEANED_CHAT_HISTORY).set_index("message_id")
+        assert int(stored.loc[501, "thread_id"]) == 10
+        assert pd.isna(stored.loc[502, "thread_id"])
+        assert int(stored.loc[503, "thread_id"]) == 20

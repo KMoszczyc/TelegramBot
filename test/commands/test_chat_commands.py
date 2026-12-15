@@ -111,6 +111,13 @@ def db(users_df, chat_df, reactions_df, cwel_df, topics_df):
             ids, self._pending_ids = self._pending_ids, []
             return ids
 
+        def get_updated_message_ids(self) -> list[int]:
+            return list(self._pending_ids)
+
+        def clear_updated_message_ids(self, message_ids) -> None:
+            clear_set = set(message_ids)
+            self._pending_ids = [mid for mid in self._pending_ids if mid not in clear_set]
+
         def record_updated_message_ids(self, message_ids) -> None:
             self._pending_ids.extend(int(mid) for mid in message_ids)
 
@@ -1071,6 +1078,50 @@ async def test_update_merges_new_rows(chat_commands, chat_df, reactions_df):
     assert new_row_id in chat_commands.reactions_df["message_id"].values
     # Existing rows should still be present
     assert 1 in chat_commands.chat_df["message_id"].values
+    assert chat_commands.db._pending_ids == []
+
+
+@pytest.mark.asyncio
+async def test_update_triggers_full_reload_above_threshold(monkeypatch, chat_commands, chat_df):
+    monkeypatch.setattr("src.commands.chat_commands.INCREMENTAL_RELOAD_THRESHOLD", 2)
+    new_rows = pd.DataFrame(
+        [
+            (101, pd.Timestamp("2025-01-12 10:00", tz=TIMEZONE), 111, "user_a", "m101", None, [], [], "text"),
+            (102, pd.Timestamp("2025-01-12 10:01", tz=TIMEZONE), 111, "user_a", "m102", None, [], [], "text"),
+        ],
+        columns=CHAT_COLS,
+    )
+    chat_commands.db._tables[Table.CLEANED_CHAT_HISTORY] = pd.concat([chat_df, new_rows], ignore_index=True)
+    chat_commands.db._pending_ids = [101, 102]
+    chat_commands.db.load_rows_by_message_ids = MagicMock(side_effect=AssertionError("Should use full load_table"))
+
+    await chat_commands.update()
+
+    assert 101 in chat_commands.chat_df["message_id"].values
+    assert 102 in chat_commands.chat_df["message_id"].values
+    assert chat_commands.db._pending_ids == []
+
+
+@pytest.mark.asyncio
+async def test_update_preserves_pending_ids_on_load_failure(chat_commands):
+    chat_commands.db._pending_ids = [101]
+    chat_commands.db.load_rows_by_message_ids = MagicMock(side_effect=RuntimeError("db read failed"))
+
+    await chat_commands.update()
+
+    assert chat_commands.db._pending_ids == [101]
+
+
+@pytest.mark.asyncio
+async def test_update_skips_when_lock_already_held(chat_commands):
+    chat_commands.db._pending_ids = [101]
+    chat_commands.db.get_updated_message_ids = MagicMock(return_value=[101])
+
+    async with chat_commands._update_lock:
+        await chat_commands.update()
+
+    chat_commands.db.get_updated_message_ids.assert_not_called()
+    assert chat_commands.db._pending_ids == [101]
 
 
 @pytest.mark.asyncio

@@ -796,6 +796,28 @@ def _render_ratio_ranking_strip(
     ax.tick_params(axis="y", colors=chart_theme.TEXT_PRIMARY, length=0)
 
 
+def _constrain_grid_panel_titles(
+    fig,
+    panel_title_specs: list[tuple],
+    *,
+    safety_pad_pt: float = 4.0,
+    gap_pt: float = 8.0,
+) -> None:
+    """Truncate grid subplot titles at word boundaries so they never exceed their subplot width."""
+    if not panel_title_specs:
+        return
+
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    px_per_pt = fig.dpi / 72.0
+
+    for ax, label, suffix, left_title, right_title in panel_title_specs:
+        max_width_px = ax.get_window_extent(renderer=renderer).width - safety_pad_pt * px_per_pt
+        if right_title is not None:
+            max_width_px -= right_title.get_window_extent(renderer=renderer).width + gap_pt * px_per_pt
+        chart_theme.fit_text_artist_to_width(left_title, label, suffix, max(0.0, max_width_px), renderer)
+
+
 def _smooth_stacked_curves(
     index: pd.DatetimeIndex,
     ys: list[np.ndarray],
@@ -969,7 +991,8 @@ def generate_stacked_plot(
 
     cols = list(mean_df.columns)
     colors = [chart_theme.get_series_color(i, str(col)) for i, col in enumerate(cols)]
-    legend_labels = [f"{col} ({chart_theme.format_stat_value(float(collapsed[col].mean()))}/d)" for col in cols]
+    legend_suffixes = [f" ({chart_theme.format_stat_value(float(collapsed[col].mean()))}/d)" for col in cols]
+    legend_labels = [f"{col}{suf}" for col, suf in zip(cols, legend_suffixes, strict=True)]
 
     fig, ax = plt.subplots(figsize=(11, 5.8))
     handles = []
@@ -1017,7 +1040,14 @@ def generate_stacked_plot(
         avg_label = "chat avg"
     subtitle = f"{freq_label} · Stacked · {scope_desc} · {avg_label} {chart_theme.format_stat_value(total_avg)}/d"
 
-    legend_rows = chart_theme.place_top_legend(fig, handles, legend_labels, max_cols=4, has_subtitle=True)
+    legend_rows = chart_theme.place_top_legend(
+        fig,
+        handles,
+        legend_labels,
+        max_cols=4,
+        has_subtitle=True,
+        label_suffixes=legend_suffixes,
+    )
     chart_theme.apply_figure_header(fig, title, subtitle, legend_rows=legend_rows)
     return fig
 
@@ -1095,6 +1125,7 @@ def generate_small_multiples_plot(
     shared_ylim = compute_outlier_safe_ylim(mean_df.stack(), metric_kind) if is_ratio else None
     locator = mdates.AutoDateLocator(minticks=3, maxticks=6)
     formatter = mdates.ConciseDateFormatter(locator)
+    panel_title_specs = []
 
     for idx, col in enumerate(cols):
         row_idx, col_idx = divmod(idx, ncols)
@@ -1137,16 +1168,21 @@ def generate_small_multiples_plot(
             assert shared_ylim is not None
             ax.set_ylim(*shared_ylim)
             _plot_clipped_peaks(ax, series, shared_ylim[1], color)
-            panel_title = f"{col} · {chart_theme.format_stat_value(col_avg)}"
-            ax.set_title(panel_title, loc="left", fontsize=9.5, fontweight="bold", color=chart_theme.TEXT_PRIMARY, pad=5)
+            suffix = f" · {chart_theme.format_stat_value(col_avg)}"
+            panel_title = f"{col}{suffix}"
+            left_title = ax.set_title(panel_title, loc="left", fontsize=9.5, fontweight="bold", color=chart_theme.TEXT_PRIMARY, pad=5)
             delta_text = _format_pct_delta(col_avg, overall_chat_avg)
+            right_title = None
             if delta_text is not None:
-                ax.set_title(delta_text, loc="right", fontsize=8.5, color=chart_theme.TEXT_MUTED, pad=5)
+                right_title = ax.set_title(delta_text, loc="right", fontsize=8.5, color=chart_theme.TEXT_MUTED, pad=5)
+            panel_title_specs.append((ax, str(col), suffix, left_title, right_title))
         else:
             panel_ylim = compute_outlier_safe_ylim(series, metric_kind)
             ax.set_ylim(*panel_ylim)
-            panel_title = f"{col} · avg {chart_theme.format_stat_value(col_avg)}/d"
-            ax.set_title(panel_title, loc="left", fontsize=9.5, fontweight="bold", color=chart_theme.TEXT_PRIMARY, pad=5)
+            suffix = f" · avg {chart_theme.format_stat_value(col_avg)}/d"
+            panel_title = f"{col}{suffix}"
+            left_title = ax.set_title(panel_title, loc="left", fontsize=9.5, fontweight="bold", color=chart_theme.TEXT_PRIMARY, pad=5)
+            panel_title_specs.append((ax, str(col), suffix, left_title, None))
 
         chart_theme.style_axis(ax, use_date_axis=False, grid_axis="y", tick_labelsize=8)
         ax.xaxis.set_major_locator(locator)
@@ -1198,6 +1234,10 @@ def generate_small_multiples_plot(
 
     if x_label and x_label.strip().lower() != "time":
         fig.supxlabel(x_label, color=chart_theme.TEXT_PRIMARY, fontsize=10, y=0.015)
+
+    _constrain_grid_panel_titles(fig, panel_title_specs)
+    if bar_ax is not None:
+        chart_theme.constrain_yaxis_labels(fig, bar_ax, [str(c) for c in cols], fontsize=8.5, fontweight="bold")
     return fig
 
 
@@ -1238,13 +1278,15 @@ def generate_line_plot(
     fig, ax = plt.subplots(figsize=(11, 5.6))
     handles = []
     labels = []
+    label_suffixes = []
 
     unit = "/d" if metric_kind == MetricKind.COUNT else ""
     for i, col in enumerate(cols):
         color = chart_theme.get_series_color(i, str(col))
         series = mean_df[col]
         col_avg = float(group_avgs[col])
-        label = f"{col} ({chart_theme.format_stat_value(col_avg)}{unit})"
+        suffix = f" ({chart_theme.format_stat_value(col_avg)}{unit})"
+        label = f"{col}{suffix}"
         (line,) = ax.plot(series.index, series.values, color=color, linewidth=2.0, alpha=0.94, label=label, zorder=3)
         if metric_kind == MetricKind.COUNT and len(cols) <= 3:
             valid = series.notna()
@@ -1263,6 +1305,7 @@ def generate_line_plot(
         _plot_isolated_markers(ax, series, color, markersize=4.0)
         handles.append(line)
         labels.append(label)
+        label_suffixes.append(suffix)
 
     _apply_single_point_xlim(ax, mean_df.index)
     if len(mean_df) > 1:
@@ -1281,7 +1324,14 @@ def generate_line_plot(
     shown_note = f"{shown_base} ({filter_note})" if filter_note else shown_base
     subtitle = f"{freq_label} · Lines · {shown_note}"
 
-    legend_rows = chart_theme.place_top_legend(fig, handles, labels, max_cols=4, has_subtitle=True)
+    legend_rows = chart_theme.place_top_legend(
+        fig,
+        handles,
+        labels,
+        max_cols=4,
+        has_subtitle=True,
+        label_suffixes=label_suffixes,
+    )
     chart_theme.apply_figure_header(fig, title, subtitle, legend_rows=legend_rows)
     return fig
 
@@ -1348,7 +1398,8 @@ def generate_heatmap_plot(
     im = ax.imshow(data, aspect="auto", interpolation="nearest", cmap=cmap, vmin=0.0, vmax=vmax)
 
     unit = "/d" if metric_kind == MetricKind.COUNT else ""
-    y_labels = [f"{col} ({chart_theme.format_stat_value(float(group_avgs[col]))}{unit})" for col in cols]
+    y_suffixes = [f" ({chart_theme.format_stat_value(float(group_avgs[col]))}{unit})" for col in cols]
+    y_labels = [f"{col}{suf}" for col, suf in zip(cols, y_suffixes, strict=True)]
     ax.set_yticks(range(len(cols)))
     ax.set_yticklabels(y_labels, fontsize=9)
 
@@ -1375,6 +1426,7 @@ def generate_heatmap_plot(
 
     bottom_margin = max(0.08, 0.55 / fig_h)
     chart_theme.apply_figure_header(fig, title, subtitle, legend_rows=0, left=0.19, right=0.92, bottom=bottom_margin)
+    chart_theme.constrain_yaxis_labels(fig, ax, [str(c) for c in cols], suffixes=y_suffixes, fontsize=9)
     return fig
 
 

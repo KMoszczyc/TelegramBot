@@ -10,7 +10,7 @@ import pandas as pd
 
 import src.core.utils as core_utils
 import src.stats.utils as stats_utils
-from src.config.constants import BOT_MESSAGE_RETENION_IN_MINUTES, EXCLUDED_USER_IDS, TIMEZONE
+from src.config.constants import BACKFILL_TOPICS_BUFFER_DAYS, BOT_MESSAGE_RETENION_IN_MINUTES, EXCLUDED_USER_IDS, TIMEZONE
 from src.config.enums import DBSaveMode, MessageType, OCRStatus, Table
 from src.config.paths import TEMP_DIR, USERS_PATH
 from src.config.settings import BOT_ID
@@ -24,7 +24,7 @@ from src.models.data.schemas import (
     topics_schema,
     users_schema,
 )
-from src.models.data.topics import extract_thread_id
+from src.models.data.topics import extract_thread_id, get_topics_cutoff_timestamp
 from src.models.db.db import DB
 from src.stats.ocr import OCR, init_ocr_worker, ocr_message_worker
 
@@ -94,19 +94,62 @@ class ChatETL:
         log.info(f"Synced {len(topics_df)} forum topics.")
         return topics_df
 
-    def backfill_topics(self, days: int | None = None, batch_size: int = 1000) -> int:
-        """Sync forum topics and backfill thread_id on existing messages without media/OCR/reactions."""
-        self.sync_topics()
-        updates = self.client_api_handler.get_message_thread_ids(days=days)
-        if not updates:
+    @staticmethod
+    def _resolve_backfill_since(
+        topics_df: pd.DataFrame | None,
+        days: int | None,
+        full_history: bool,
+    ) -> datetime | None:
+        """Compute the earliest UTC timestamp to scan when auto-bounding topic backfill."""
+        if days is not None or full_history:
+            return None
+        earliest_topic_ts = get_topics_cutoff_timestamp(None, topics_df)
+        if earliest_topic_ts is None:
+            return None
+        return (earliest_topic_ts - timedelta(days=BACKFILL_TOPICS_BUFFER_DAYS)).tz_convert(UTC).to_pydatetime()
+
+    def backfill_topics(self, days: int | None = None, batch_size: int = 1000, full_history: bool = False) -> int:
+        """Sync forum topics and backfill changed thread_ids on existing messages."""
+        topics_df = self.sync_topics()
+        since = self._resolve_backfill_since(topics_df, days, full_history)
+        if days is not None:
+            log.info(f"Starting topic backfill for the past {days} days.")
+        elif since is not None:
+            log.info(f"Starting topic backfill from {since.isoformat()} (earliest topic minus {BACKFILL_TOPICS_BUFFER_DAYS}d).")
+        else:
+            log.info("Starting full-history topic backfill.")
+
+        scanned_count = 0
+        threaded_count = 0
+        updated_count = 0
+        streamed = False
+
+        def _handle_batch(batch: list[tuple[int | None, int]]) -> None:
+            nonlocal scanned_count, threaded_count, updated_count, streamed
+            streamed = True
+            scanned_count += len(batch)
+            threaded_count += sum(1 for tid, _ in batch if tid is not None)
+            updated_count += self.db.update_thread_ids(batch)
+
+        returned_updates = self.client_api_handler.get_message_thread_ids(
+            days=days,
+            since=since,
+            batch_size=batch_size,
+            on_batch=_handle_batch,
+        )
+        if not streamed and returned_updates:
+            effective_batch_size = max(1, int(batch_size))
+            for start in range(0, len(returned_updates), effective_batch_size):
+                _handle_batch(returned_updates[start : start + effective_batch_size])
+
+        if scanned_count == 0:
             log.info("No messages found during topic backfill.")
             return 0
 
-        for start in range(0, len(updates), batch_size):
-            self.db.update_thread_ids(updates[start : start + batch_size])
-
-        log.info(f"Topic backfill updated thread_id for {len(updates)} scanned messages.")
-        return len(updates)
+        log.info(
+            f"Topic backfill scanned {scanned_count} messages ({threaded_count} with thread_id) and updated {updated_count} changed rows."
+        )
+        return updated_count
 
     def download_chat_history(self, days):
         latest_messages, message_types = self.client_api_handler.get_chat_history(days)

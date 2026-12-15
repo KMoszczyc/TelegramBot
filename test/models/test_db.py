@@ -30,6 +30,16 @@ class TestRecordAndPopUpdatedMessageIds:
     def test_empty_input(self, db):
         assert db.pop_updated_message_ids() == []
 
+    def test_get_updated_message_ids_does_not_delete(self, db):
+        db.record_updated_message_ids([10, 20])
+        assert sorted(db.get_updated_message_ids()) == [10, 20]
+        assert sorted(db.get_updated_message_ids()) == [10, 20]
+
+    def test_clear_updated_message_ids_chunked_preserves_other_ids(self, db):
+        db.record_updated_message_ids([1, 2, 3, 4, 5])
+        db.clear_updated_message_ids([2, 2, 4, 5], chunk_size=2)
+        assert sorted(db.get_updated_message_ids()) == [1, 3]
+
 
 class TestLoadRowsByMessageIds:
     def _insert_chat_rows(self, db, rows):
@@ -58,6 +68,19 @@ class TestLoadRowsByMessageIds:
     def test_nonexistent_ids_returns_empty_df(self, db):
         df = db.load_rows_by_message_ids(Table.CLEANED_CHAT_HISTORY, [9999])
         assert df.empty
+
+    @pytest.mark.parametrize(
+        ("row_count", "query_ids", "chunk_size", "expected_ids"),
+        [
+            pytest.param(5, [1, 3, 3, 5, 999], 2, [1, 3, 5], id="small_chunks_with_dups_and_missing"),
+            pytest.param(1200, list(range(1, 1201)), 900, list(range(1, 1201)), id="over_sqlite_variable_limit"),
+        ],
+    )
+    def test_load_rows_by_message_ids_chunked(self, db, row_count, query_ids, chunk_size, expected_ids):
+        rows = [(i, "2025-01-01T10:00:00+00:00", 111, "user_a", f"msg {i}", None, "[]", "[]", "text") for i in range(1, row_count + 1)]
+        self._insert_chat_rows(db, rows)
+        df = db.load_rows_by_message_ids(Table.CLEANED_CHAT_HISTORY, query_ids, chunk_size=chunk_size)
+        assert sorted(df["message_id"].tolist()) == expected_ids
 
 
 class TestUpsertDataframe:
@@ -276,3 +299,38 @@ class TestOCRDBHelpers:
         assert cleaned_row["image_text"] == "found meme"
         assert cleaned_row["ocr_status"] == OCRStatus.DONE.value
         assert db.pop_updated_message_ids() == [1]
+
+
+class TestUpdateThreadIds:
+    @pytest.mark.parametrize(
+        ("initial_tid", "new_tid", "in_cleaned", "expected_updated_count", "expected_queued"),
+        [
+            pytest.param(None, None, True, 0, [], id="null_to_null_noop"),
+            pytest.param(None, 10, True, 1, [1], id="null_to_topic"),
+            pytest.param(10, 10, True, 0, [], id="same_topic_noop"),
+            pytest.param(10, 20, True, 1, [1], id="topic_changed"),
+            pytest.param(10, None, True, 1, [1], id="topic_cleared"),
+            pytest.param(None, 10, False, 0, [], id="missing_from_cleaned_not_queued"),
+        ],
+    )
+    def test_update_thread_ids_diff_and_queue(self, db, initial_tid, new_tid, in_cleaned, expected_updated_count, expected_queued):
+        db.conn.execute(
+            "INSERT INTO chat_history (message_id, timestamp, user_id, first_name, last_name, username, text, image_text, reaction_emojis, reaction_user_ids, message_type, thread_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (1, "2025-01-01T10:00:00+00:00", 111, "A", None, "a", "hi", None, "[]", "[]", "text", initial_tid),
+        )
+        if in_cleaned:
+            db.conn.execute(
+                "INSERT INTO cleaned_chat_history (message_id, timestamp, user_id, final_username, text, image_text, reaction_emojis, reaction_user_ids, message_type, thread_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (1, "2025-01-01T10:00:00+00:00", 111, "user_a", "hi", None, "[]", "[]", "text", initial_tid),
+            )
+        db.conn.commit()
+
+        changed = db.update_thread_ids([(new_tid, 1)])
+
+        assert changed == expected_updated_count
+        assert db.pop_updated_message_ids() == expected_queued
+        chat_tid = db.conn.execute("SELECT thread_id FROM chat_history WHERE message_id = 1").fetchone()[0]
+        assert chat_tid == new_tid
+        if in_cleaned:
+            cleaned_tid = db.conn.execute("SELECT thread_id FROM cleaned_chat_history WHERE message_id = 1").fetchone()[0]
+            assert cleaned_tid == new_tid

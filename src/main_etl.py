@@ -19,7 +19,17 @@ if __name__ == "__main__":
         action="store_true",
         help="Run only forum topic sync and thread_id backfill without pulling messages/media/OCR.",
     )
-    parser.add_argument("--backfill-days", type=int, default=None, help="Optional day limit for topic backfill (default: full history).")
+    parser.add_argument(
+        "--backfill-days",
+        type=int,
+        default=None,
+        help="Optional day limit for topic backfill (default: from earliest non-General topic created_at minus 1 day).",
+    )
+    parser.add_argument(
+        "--backfill-full-history",
+        action="store_true",
+        help="Scan the full chat history during topic backfill instead of starting from the earliest topic creation date.",
+    )
     args = parser.parse_args()
 
     retry_statuses = tuple(
@@ -33,7 +43,7 @@ if __name__ == "__main__":
 
     chat_stats = ChatETL()
     if args.backfill_topics_only:
-        chat_stats.backfill_topics(days=args.backfill_days)
+        chat_stats.backfill_topics(days=args.backfill_days, full_history=args.backfill_full_history)
     elif args.bulk_ocr_only:
         chat_stats.perform_bulk_ocr(
             batch_size=args.ocr_batch_size,
@@ -51,4 +61,4 @@ if __name__ == "__main__":
             retry_statuses=retry_statuses,
         )
         if args.backfill_topics:
-            chat_stats.backfill_topics(days=args.backfill_days)
+            chat_stats.backfill_topics(days=args.backfill_days, full_history=args.backfill_full_history)

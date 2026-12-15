@@ -14,7 +14,13 @@ import src.models.data.topics as topics
 import src.stats.metrics as stats_metrics
 import src.stats.utils as stats_utils
 from src.config.assets import Assets
-from src.config.constants import MAX_CWEL_USAGE_DAILY, MAX_NICKNAMES_NUM, MAX_USERNAME_LENGTH, TIMEZONE
+from src.config.constants import (
+    INCREMENTAL_RELOAD_THRESHOLD,
+    MAX_CWEL_USAGE_DAILY,
+    MAX_NICKNAMES_NUM,
+    MAX_USERNAME_LENGTH,
+    TIMEZONE,
+)
 from src.config.enums import ArgType, EmojiType, ErrorMessage, MessageType, MetricKind, PeriodFilterMode, Table
 from src.config.paths import CHAT_VIDEO_NOTES_DIR_PATH, USERS_PATH
 from src.core.client_api_handler import BOT_ID
@@ -50,47 +56,83 @@ class ChatCommands:
         self.bot_state = bot_state
         self.job_persistance = job_persistance
         self.ytdl = YoutubeDownload()
+        self._update_lock = asyncio.Lock()
 
         core_utils.release_memory()
         self.run_update_job()
 
     def run_update_job(self):
-        self.job_persistance.job_queue.run_repeating(
-            callback=lambda context: asyncio.ensure_future(self.update()), interval=60, name="Chat commands update job"
-        )
+        async def _run_update(_context):
+            await self.update()
+
+        self.job_persistance.job_queue.run_repeating(callback=_run_update, interval=60, name="Chat commands update job")
+
+    def _load_refresh_snapshot(self):
+        """Read pending IDs and load either a full snapshot or incremental rows sequentially."""
+        message_ids = self.db.get_updated_message_ids()
+        if not message_ids:
+            topics_df = self.db.load_table(Table.TOPICS)
+            return [], False, None, None, None, topics_df
+
+        if len(message_ids) >= INCREMENTAL_RELOAD_THRESHOLD:
+            chat_df = self.db.load_table(Table.CLEANED_CHAT_HISTORY)
+            reactions_df = self.db.load_table(Table.REACTIONS)
+        else:
+            chat_df = self.db.load_rows_by_message_ids(Table.CLEANED_CHAT_HISTORY, message_ids)
+            reactions_df = self.db.load_rows_by_message_ids(Table.REACTIONS, message_ids)
+
+        users_df = self.db.load_table(Table.USERS)
+        topics_df = self.db.load_table(Table.TOPICS)
+        return message_ids, len(message_ids) >= INCREMENTAL_RELOAD_THRESHOLD, chat_df, reactions_df, users_df, topics_df
 
     async def update(self):
-        """Incrementally merge newly written rows into the in-memory DataFrames.
-
-        Reads only the message IDs that ChatETL recorded since the last call,
-        fetches those rows, and merges them into self.chat_df / self.reactions_df.
-        Also checks n-gram parquet mtimes so hourly ETL runs are picked up without
-        reloading unchanged files.
-        """
-        message_ids = await asyncio.to_thread(self.db.pop_updated_message_ids)
-        if not message_ids:
-            self.topics_df = await asyncio.to_thread(self.db.load_table, Table.TOPICS)
-            await asyncio.to_thread(self.word_stats.reload_if_changed)
+        """Refresh in-memory DataFrames from DB changes recorded since the last successful tick."""
+        if self._update_lock.locked():
+            log.debug("Skipping chat update job because a previous refresh is still running.")
             return
 
-        log.info(f"Incremental update: {len(message_ids)} changed message IDs.")
+        async with self._update_lock:
+            try:
+                message_ids, is_full_reload, chat_data, reactions_data, users_df, topics_df = await asyncio.to_thread(
+                    self._load_refresh_snapshot
+                )
+                if not message_ids:
+                    self.topics_df = topics_df
+                    await asyncio.to_thread(self.word_stats.reload_if_changed)
+                    return
 
-        new_chat, new_reactions, users, topics_df = await asyncio.gather(
-            asyncio.to_thread(self.db.load_rows_by_message_ids, Table.CLEANED_CHAT_HISTORY, message_ids),
-            asyncio.to_thread(self.db.load_rows_by_message_ids, Table.REACTIONS, message_ids),
-            asyncio.to_thread(self.db.load_table, Table.USERS),
-            asyncio.to_thread(self.db.load_table, Table.TOPICS),
-        )
+                if is_full_reload:
+                    log.info(
+                        f"Full reload triggered for {len(message_ids)} changed message IDs (threshold={INCREMENTAL_RELOAD_THRESHOLD})."
+                    )
+                    self.chat_df = chat_data
+                    self.reactions_df = reactions_data
+                else:
+                    log.info(f"Incremental update: {len(message_ids)} changed message IDs.")
+                    id_set = set(message_ids)
+                    remaining_chat = self.chat_df[~self.chat_df["message_id"].isin(id_set)]
+                    remaining_reactions = self.reactions_df[~self.reactions_df["message_id"].isin(id_set)]
+                    self.chat_df = (
+                        pd.concat([remaining_chat, chat_data], ignore_index=True)
+                        if not chat_data.empty
+                        else remaining_chat.reset_index(drop=True)
+                    )
+                    self.reactions_df = (
+                        pd.concat([remaining_reactions, reactions_data], ignore_index=True)
+                        if not reactions_data.empty
+                        else remaining_reactions.reset_index(drop=True)
+                    )
 
-        id_set = set(message_ids)
-        self.chat_df = pd.concat([self.chat_df[~self.chat_df["message_id"].isin(id_set)], new_chat], ignore_index=True)
-        self.reactions_df = pd.concat([self.reactions_df[~self.reactions_df["message_id"].isin(id_set)], new_reactions], ignore_index=True)
-        self.users_df = users
-        self.topics_df = topics_df
-        await asyncio.to_thread(self.word_stats.reload_if_changed)
-        core_utils.release_memory()
+                self.users_df = users_df
+                self.topics_df = topics_df
 
-        log.info("Incremental update finished.")
+                await asyncio.to_thread(self.db.clear_updated_message_ids, message_ids)
+                await asyncio.to_thread(self.word_stats.reload_if_changed)
+                core_utils.release_memory()
+
+                log.info("Database refresh finished.")
+            except Exception:
+                log.exception("Failed to refresh chat data from DB.")
 
     @staticmethod
     def _current_thread_id(update: Update | None) -> int | None:

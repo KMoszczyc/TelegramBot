@@ -49,6 +49,9 @@ BOT_MESSAGE_RETENION_IN_MINUTES = 5
 negative_emojis = ["👎", "😢", "😭", "🤬", "🤡", "💩", "😫", "😩", "🥶", "🤨", "🧐", "🙃", "😒", "😠", "😣", "🗿"]
 CREDIT_HISTORY_COLUMNS = ["timestamp", "user_id", "target_user_id", "credit_change", "action_type", "bet_type", "success"]
 TIMEZONE = "Europe/Warsaw"
+SQLITE_IN_CHUNK_SIZE = 900
+INCREMENTAL_RELOAD_THRESHOLD = 10_000
+BACKFILL_TOPICS_BUFFER_DAYS = 1
 
 TOURNAMENT_JOIN_TIMEOUT_SECONDS = 120
 TOURNAMENT_BET_TIMEOUT_SECONDS = 60

@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 from telethon import TelegramClient, functions
@@ -160,21 +161,49 @@ class ClientAPIHandler:
         with self.client:
             return self.client.loop.run_until_complete(helper())
 
-    def get_message_thread_ids(self, days: int | None = None) -> list[tuple[int | None, int]]:
-        """Scan messages without media/reaction downloads and return (thread_id, message_id) tuples."""
+    def get_message_thread_ids(
+        self,
+        days: int | None = None,
+        *,
+        since: datetime | None = None,
+        batch_size: int = 1000,
+        on_batch: Callable[[list[tuple[int | None, int]]], None] | None = None,
+    ) -> list[tuple[int | None, int]]:
+        """Scan messages without media/reaction downloads and return or stream (thread_id, message_id) tuples."""
+        effective_batch_size = max(1, int(batch_size))
 
         async def helper():
             updates: list[tuple[int | None, int]] = []
+            batch: list[tuple[int | None, int]] = []
             kwargs: dict = {"reverse": True}
+
             if days is not None:
                 offset_dt = datetime.now(tz=UTC) - timedelta(days=days)
                 kwargs["offset_date"] = offset_dt.timestamp()
+            elif since is not None:
+                offset_dt = since.astimezone(UTC) if since.tzinfo is not None else since.replace(tzinfo=UTC)
+                kwargs["offset_date"] = offset_dt.timestamp()
 
+            scanned = 0
             async with self.client:
                 async for msg in self.client.iter_messages(CHAT_ID, **kwargs):
                     if msg is None:
                         continue
-                    updates.append((extract_thread_id(msg), int(msg.id)))
+                    scanned += 1
+                    if scanned % 10000 == 0:
+                        log.info(f"Topic backfill scanned {scanned} messages (latest id={msg.id}, date={msg.date}).")
+
+                    item = (extract_thread_id(msg), int(msg.id))
+                    if on_batch is not None:
+                        batch.append(item)
+                        if len(batch) >= effective_batch_size:
+                            on_batch(batch)
+                            batch = []
+                    else:
+                        updates.append(item)
+
+            if on_batch is not None and batch:
+                on_batch(batch)
             return updates
 
         with self.client:
