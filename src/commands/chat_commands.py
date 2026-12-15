@@ -651,7 +651,7 @@ class ChatCommands:
         grouping_col = "topic_name" if command_args.group_by_topic else "final_username"
         reactions_group_col = "topic_name" if command_args.group_by_topic else "reacted_to_username"
         fun_ratios = self.calculate_fun_metric(chat_df, reactions_df, group_col=grouping_col, reactions_group_col=reactions_group_col)
-        text = core_utils.generate_response_headline(command_args, label="Funmeter")
+        text = core_utils.generate_response_headline(command_args, label="``` Funmeter")
         label_width = (
             max(MAX_USERNAME_LENGTH, int(fun_ratios[grouping_col].astype(str).str.len().max())) + 5
             if command_args.group_by_topic and not fun_ratios.empty

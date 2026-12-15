@@ -420,6 +420,25 @@ async def test_cmd_wholesome_lists_users(mocker, chat_commands, update, context)
     assert "user_a" in text or "user_b" in text
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "method_name",
+    [
+        pytest.param("cmd_fun", id="fun"),
+        pytest.param("cmd_wholesome", id="wholesome"),
+        pytest.param("cmd_command_usage", id="command_usage"),
+        pytest.param("cmd_topcwel", id="topcwel"),
+    ],
+)
+async def test_markdown_code_block_commands_have_balanced_fences(chat_commands, update, context, method_name):
+    await getattr(chat_commands, method_name)(update, context)
+
+    text = sent_text(context)
+    assert text.startswith("``` ")
+    assert text.endswith("```")
+    assert text.count("```") == 2
+
+
 # ---------------------------------------------------------------------------
 # Chart commands — verify image sent
 # ---------------------------------------------------------------------------
