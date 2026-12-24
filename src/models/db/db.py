@@ -118,7 +118,7 @@ class DB:
         """Apply standard list, datetime, boolean, and nullable int deserialization."""
         df = self.deserialize_lists(df, ["reaction_emojis", "reaction_user_ids", "nicknames"])
         df = self.deserialize_datetimes(df, ["timestamp", "created_at"])
-        df = self.deserialize_bools(df, ["success", "is_general"])
+        df = self.deserialize_bools(df, ["success", "is_general", "is_bot"])
         df = self._normalize_nullable_ints(df, ["thread_id"])
         return df
 
@@ -216,6 +216,12 @@ class DB:
                 df_copy = self.serialize_datetimes(df_copy, ["timestamp"])
                 if table == Table.CREDIT_HISTORY:
                     df_copy = self.bool_to_int(df_copy, "success")
+            case Table.QUIZ_RESULTS:
+                df_copy = self.serialize_datetimes(df_copy, ["timestamp"])
+            case Table.TOURNAMENT_RESULTS:
+                df_copy = self.serialize_datetimes(df_copy, ["timestamp"])
+                if "is_bot" in df_copy.columns:
+                    df_copy = self.bool_to_int(df_copy, "is_bot")
             case Table.TOPICS:
                 if "created_at" in df_copy.columns:
                     df_copy = self.serialize_datetimes(df_copy, ["created_at"])

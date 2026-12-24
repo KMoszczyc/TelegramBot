@@ -77,6 +77,8 @@ CREATE TABLE IF NOT EXISTS commands_usage (
     [timestamp] TEXT NOT NULL,
     user_id INTEGER NOT NULL,
     command_name TEXT NOT NULL,
+    params TEXT,
+    thread_id INTEGER,
     UNIQUE([timestamp], user_id, command_name)
 );
 
@@ -85,6 +87,9 @@ CREATE INDEX IF NOT EXISTS idx_commands_usage_user_id
 
 CREATE INDEX IF NOT EXISTS idx_commands_usage_timestamp
     ON commands_usage([timestamp]);
+
+CREATE INDEX IF NOT EXISTS idx_commands_usage_thread_id
+    ON commands_usage(thread_id);
 
 -- ---------------------------------------------------------
 -- 4. Reactions
@@ -152,6 +157,7 @@ CREATE TABLE IF NOT EXISTS credit_history (
     action_type TEXT NOT NULL,
     bet_type TEXT,
     success INTEGER NOT NULL,     -- 0 / 1
+    metadata TEXT,                -- JSON object
     UNIQUE([timestamp], user_id, action_type)
 );
 
@@ -201,3 +207,61 @@ CREATE TABLE IF NOT EXISTS topics (
     created_at TEXT,
     is_general INTEGER NOT NULL DEFAULT 0
 );
+
+-- ---------------------------------------------------------
+-- 12. Quiz Results
+-- ---------------------------------------------------------
+CREATE TABLE IF NOT EXISTS quiz_results (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    [timestamp] TEXT NOT NULL,
+    user_id INTEGER NOT NULL,
+    quiz_type TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    difficulty TEXT,
+    tips_used INTEGER NOT NULL DEFAULT 0,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    credit_change INTEGER NOT NULL DEFAULT 0,
+    params TEXT,                  -- JSON object
+    thread_id INTEGER,
+    UNIQUE([timestamp], user_id, quiz_type)
+);
+
+CREATE INDEX IF NOT EXISTS idx_quiz_results_user_id
+    ON quiz_results(user_id);
+
+CREATE INDEX IF NOT EXISTS idx_quiz_results_timestamp
+    ON quiz_results([timestamp]);
+
+CREATE INDEX IF NOT EXISTS idx_quiz_results_quiz_type
+    ON quiz_results(quiz_type);
+
+-- ---------------------------------------------------------
+-- 13. Tournament Results
+-- ---------------------------------------------------------
+CREATE TABLE IF NOT EXISTS tournament_results (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tournament_id TEXT NOT NULL,
+    [timestamp] TEXT NOT NULL,
+    tournament_type TEXT NOT NULL,
+    user_id INTEGER NOT NULL,
+    is_bot INTEGER NOT NULL DEFAULT 0,
+    place INTEGER NOT NULL,
+    num_players INTEGER NOT NULL,
+    num_humans INTEGER NOT NULL,
+    buy_in INTEGER NOT NULL,
+    payout INTEGER NOT NULL,
+    net_profit INTEGER NOT NULL,
+    rounds_played INTEGER NOT NULL DEFAULT 0,
+    metadata TEXT,                -- JSON object
+    thread_id INTEGER,
+    UNIQUE(tournament_id, user_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_tournament_results_user_id
+    ON tournament_results(user_id);
+
+CREATE INDEX IF NOT EXISTS idx_tournament_results_timestamp
+    ON tournament_results([timestamp]);
+
+CREATE INDEX IF NOT EXISTS idx_tournament_results_type
+    ON tournament_results(tournament_type);

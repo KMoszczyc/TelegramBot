@@ -147,7 +147,8 @@ class ChatETL:
             return 0
 
         log.info(
-            f"Topic backfill scanned {scanned_count} messages ({threaded_count} with thread_id) and updated {updated_count} changed rows."
+            f"Topic backfill scanned {scanned_count} messages ({threaded_count} with thread_id) "
+            f"and updated {updated_count} changed rows."
         )
         return updated_count
 

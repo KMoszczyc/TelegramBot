@@ -6,6 +6,7 @@ import pytest
 import telegram
 
 from src.commands.credit_commands import CreditCommands
+from src.models.events.random_event import RandomFailureEvent, RandomSuccessEvent
 from src.models.quizzes.quiz_replay import build_replay_keyboard
 
 
@@ -580,7 +581,6 @@ async def test_btn_quiz_callback_formats_large_credit_balance(mocker, commands, 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("is_correct, user_answer", [(True, "jan kowalski"), (False, "adam mickiewicz")])
-
 async def test_handle_map_quiz_answer_attaches_replay_button(commands, update, context, is_correct, user_answer):
     job_mock = MagicMock()
     person = {"name_pl": "Jan Kowalski", "category": "Science", "description": "some desc"}
@@ -641,8 +641,116 @@ async def test_cmd_bet_all_amount_resolves_to_full_wallet(mocker, commands, upda
 
     await commands.cmd_bet(update, context)
 
-    commands.roulette.play.assert_called_once_with(111, amount, "green")
+    commands.roulette.play.assert_called_once_with(111, amount, "green", all_in=True, record_history=False)
     send_mock.assert_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("args", "initial_balance", "rolled", "roll_triggers_crit", "crit_event", "expected_change", "expected_balance", "expected_meta_keys"),
+    [
+        pytest.param(
+            ["red", "100"],
+            500,
+            1,  # red -> win (+100)
+            False,
+            None,
+            100,
+            600,
+            {"bet_size": 100, "all_in": False, "rolled_number": 1, "rolled_result": "red"},
+            id="normal_win_single_row",
+        ),
+        pytest.param(
+            ["red", "100"],
+            500,
+            1,  # red -> win (+100) + 3x bonus (+300) = +400
+            True,
+            RandomSuccessEvent("Triple bonus!", lambda amount: amount * 3),
+            400,
+            900,
+            {
+                "bet_size": 100,
+                "all_in": False,
+                "rolled_number": 1,
+                "rolled_result": "red",
+                "event": "critical_success",
+                "base_change": 100,
+                "critical_change": 300,
+            },
+            id="critical_success_combined_row",
+        ),
+        pytest.param(
+            ["red", "100"],
+            500,
+            2,  # black -> lose (-100) + -2*abs(-100) (-200) = -300
+            True,
+            RandomFailureEvent("Double loss!", lambda amount: -amount * 2),
+            -300,
+            200,
+            {
+                "bet_size": 100,
+                "all_in": False,
+                "rolled_number": 2,
+                "rolled_result": "black",
+                "event": "critical_failure",
+                "base_change": -100,
+                "critical_change": -200,
+            },
+            id="critical_failure_negative_sign_fix",
+        ),
+        pytest.param(
+            ["red", "all"],
+            200,
+            2,  # black -> lose (-200), wallet at 0 -> extra loss clamped to 0
+            True,
+            RandomFailureEvent("Double loss!", lambda amount: -amount * 2),
+            -200,
+            0,
+            {
+                "bet_size": 200,
+                "all_in": True,
+                "rolled_number": 2,
+                "rolled_result": "black",
+                "event": "critical_failure",
+                "base_change": -200,
+                "critical_change": 0,
+            },
+            id="critical_failure_all_in_clamps_wallet_at_zero",
+        ),
+    ],
+)
+async def test_cmd_bet_records_single_combined_credit_history_row(
+    mocker,
+    commands,
+    update,
+    context,
+    args,
+    initial_balance,
+    rolled,
+    roll_triggers_crit,
+    crit_event,
+    expected_change,
+    expected_balance,
+    expected_meta_keys,
+):
+    commands.credits.credits = {111: initial_balance}
+    commands.credits.update_credit_history = MagicMock()
+    context.args = args
+    mocker.patch("src.commands.credit_commands.asyncio.sleep", new_callable=AsyncMock)
+    mocker.patch("src.models.games.roulette.random.choice", return_value=rolled)
+    mocker.patch("src.commands.credit_commands.core_utils.roll", return_value=roll_triggers_crit)
+    if crit_event is not None:
+        mocker.patch.object(commands.event_manager, "get_random_event", return_value=crit_event)
+    mocker.patch("src.commands.credit_commands.core_utils.send_message", new_callable=AsyncMock)
+
+    await commands.cmd_bet(update, context)
+
+    assert commands.credits.credits[111] == expected_balance
+    commands.credits.update_credit_history.assert_called_once()
+    call_args = commands.credits.update_credit_history.call_args
+    assert call_args.args[0] == 111
+    assert call_args.args[1] == expected_change
+    assert call_args.kwargs["metadata"] == expected_meta_keys
 
 
 @pytest.mark.asyncio
@@ -845,5 +953,3 @@ async def test_poker_raise_preset_callback_resolves_short_key(commands, update, 
         raise_to_amount=expected_raise,
     )
     query.answer.assert_awaited_once()
-
-

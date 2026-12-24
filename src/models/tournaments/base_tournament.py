@@ -34,13 +34,24 @@ class RoundResult:
 class BaseTournament(ABC):
     """Abstract base for multiplayer tournament games."""
 
-    def __init__(self, chat_id: int, thread_id: int, host_user_id: int, host_username: str, credits_obj, buy_in: int, max_rounds: int):
+    def __init__(
+        self,
+        chat_id: int,
+        thread_id: int,
+        host_user_id: int,
+        host_username: str,
+        credits_obj,
+        buy_in: int,
+        max_rounds: int,
+        game_results=None,
+    ):
         self.chat_id = chat_id
         self.thread_id = thread_id
         self.credits = credits_obj
         self.buy_in = buy_in
         self.max_rounds = max_rounds
         self.host_user_id = host_user_id
+        self.game_results = game_results
         self.round_number = 0
         self.state = TournamentState.JOINING
         self.players: dict[int, TournamentPlayer] = {}
@@ -246,6 +257,17 @@ class BaseTournament(ABC):
             player.user_id: CreditAmount.floor_credit_amount(player.tournament_credits, multiplier) for player, _, multiplier in resolved
         }
         self.distribute_payouts(payouts)
+        if self.game_results is not None:
+            self.game_results.record_tournament_results(
+                tournament_type=self.tournament_type.value,
+                resolved=resolved,
+                payouts=payouts,
+                buy_in=self.buy_in,
+                rounds_played=self.round_number,
+                thread_id=self.thread_id,
+                no_bet_user_ids=no_bet_user_ids,
+                mirror_user_ids=mirror_user_ids,
+            )
 
         lines = [f"{self.format_header()}\n", "*🏆 Final Results:*\n"]
         for player, place, multiplier in resolved:

@@ -77,6 +77,7 @@ class PokerTournament(BaseTournament):
         auto_runout: bool = True,
         auto_bot_turns: bool = True,
         bot_state: BotState | None = None,
+        game_results=None,
     ):
         self._rng = rng
         self.auto_runout = auto_runout
@@ -104,7 +105,7 @@ class PokerTournament(BaseTournament):
         self._daily_limit_blocked_user_ids: set[int] = set()
         self._eligible_bonus_user_ids: set[int] = set()
         self._multiplier_consumed: bool = False
-        super().__init__(chat_id, thread_id, host_user_id, host_username, credits_obj, buy_in, max_rounds)
+        super().__init__(chat_id, thread_id, host_user_id, host_username, credits_obj, buy_in, max_rounds, game_results=game_results)
 
     def _create_player(self, user_id: int, username: str, is_host: bool) -> PokerPlayer:
         return PokerPlayer(user_id=user_id, username=username, is_host=is_host, tournament_credits=self.buy_in)

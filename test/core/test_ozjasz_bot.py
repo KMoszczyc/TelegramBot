@@ -186,3 +186,66 @@ class TestOzjaszBot:
 
         mock_log.warning.assert_not_called()
         mock_log.error.assert_called_once_with(f"Exception while handling an update: {unexpected_error}", exc_info=unexpected_error)
+
+    @pytest.mark.asyncio
+    @patch("src.core.ozjasz_bot.ApplicationBuilder")
+    @patch("src.core.ozjasz_bot.Assets")
+    @patch("src.core.ozjasz_bot.DB")
+    @patch("src.core.ozjasz_bot.BotState")
+    @patch("src.core.ozjasz_bot.JobPersistance")
+    @patch("src.core.ozjasz_bot.Credits")
+    @patch("src.core.ozjasz_bot.Holidays")
+    @patch("src.core.ozjasz_bot.CommandLogger")
+    @patch("src.core.ozjasz_bot.commands.Commands")
+    @patch("src.core.ozjasz_bot.ChatCommands")
+    @patch("src.core.ozjasz_bot.CreditCommands")
+    async def test_validate_command_runs_before_count_command(
+        self,
+        mock_credit_commands,
+        mock_chat_commands,
+        mock_commands,
+        mock_logger,
+        mock_holidays,
+        mock_credits,
+        mock_job_persistance,
+        mock_bot_state,
+        mock_db,
+        mock_assets,
+        mock_app_builder,
+    ):
+        mock_app = MagicMock()
+        mock_app_builder.return_value.token.return_value.connect_timeout.return_value.read_timeout.return_value.write_timeout.return_value.concurrent_updates.return_value.post_init.return_value.build.return_value = mock_app
+
+        count_calls = []
+
+        def fake_count_command(cmd_name):
+            def decorator(func):
+                async def wrapper(update, context, *args, **kwargs):
+                    count_calls.append(cmd_name)
+                    return await func(update, context, *args, **kwargs)
+
+                return wrapper
+
+            return decorator
+
+        mock_logger.return_value.count_command.side_effect = fake_count_command
+
+        bot = OzjaszBot(test=True)
+        bot.allowed_chat_ids = {999}
+
+        handlers = mock_app.add_handlers.call_args.args[0]
+        bet_handler = next(h for h in handlers if "bet" in h.commands)
+
+        denied_update = MagicMock()
+        denied_update.message.chat_id = 111
+        denied_update.message.from_user.first_name = "Bad"
+        denied_update.message.from_user.last_name = "User"
+        denied_update.message.from_user.id = 1
+        denied_update.effective_chat.id = 111
+        context = MagicMock()
+        context.bot.send_message = AsyncMock()
+
+        await bet_handler.callback(denied_update, context)
+
+        assert count_calls == []
+        context.bot.send_message.assert_awaited_once()

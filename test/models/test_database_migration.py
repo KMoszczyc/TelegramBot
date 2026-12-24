@@ -74,7 +74,7 @@ def test_startup_migrates_legacy_database_and_preserves_data(tmp_path):
         assert backup.execute("SELECT credits FROM credits").fetchall() == [(MAX_SQLITE_INTEGER,)]
         assert column_type(backup, "credit_history", "credit_change") == "INTEGER"
     with sqlite3.connect(db_path) as migrated:
-        assert alembic_version(migrated) == "0004"
+        assert alembic_version(migrated) == "0005"
         assert column_type(migrated, "credits", "credits") == "INTEGER"
         assert column_type(migrated, "credit_history", "credit_change") == "INTEGER"
         assert migrated.execute("SELECT user_id, credits FROM credits").fetchall() == [(11, MAX_SQLITE_INTEGER)]
@@ -99,7 +99,7 @@ def test_concurrent_startup_migrations_create_only_one_backup(tmp_path):
     assert sum(result is not None for result in results) == 1
     assert len(list(tmp_path.glob("legacy.db.pre-migration-*.bak"))) == 1
     with sqlite3.connect(db_path) as connection:
-        assert alembic_version(connection) == "0004"
+        assert alembic_version(connection) == "0005"
 
 
 def test_failed_startup_migration_keeps_backup_and_legacy_data(tmp_path):
@@ -135,7 +135,7 @@ def test_database_startup_automatically_migrates_legacy_schema(tmp_path, monkeyp
 
     assert column_type(db.conn, "credits", "credits") == "INTEGER"
     assert column_type(db.conn, "credit_history", "credit_change") == "INTEGER"
-    assert alembic_version(db.conn) == "0004"
+    assert alembic_version(db.conn) == "0005"
     assert db.load_table(Table.CREDITS).iloc[0]["credits"] == MAX_SQLITE_INTEGER
 
 
@@ -147,7 +147,7 @@ def test_fresh_database_startup_upgrades_and_creates_integer_tables(tmp_path, mo
 
     assert column_type(db.conn, "credits", "credits") == "INTEGER"
     assert column_type(db.conn, "credit_history", "credit_change") == "INTEGER"
-    assert alembic_version(db.conn) == "0004"
+    assert alembic_version(db.conn) == "0005"
     assert not list(tmp_path.glob("fresh.db.pre-migration-*.bak"))
 
 
@@ -225,7 +225,7 @@ def test_migration_0001_to_0002_adds_and_backfills_ocr_status(tmp_path, monkeypa
     monkeypatch.setattr("src.models.db.db.DB_PATH", db_path)
     db = DB()
 
-    assert alembic_version(db.conn) == "0004"
+    assert alembic_version(db.conn) == "0005"
     rows = dict(db.conn.execute("SELECT message_id, ocr_status FROM chat_history").fetchall())
     cleaned_rows = dict(db.conn.execute("SELECT message_id, ocr_status FROM cleaned_chat_history").fetchall())
     expected = {1: "done", 2: "pending", 3: None}
@@ -250,7 +250,7 @@ def test_migration_0002_to_0003_adds_quiz_history(tmp_path, monkeypatch):
     monkeypatch.setattr("src.models.db.db.DB_PATH", db_path)
     db = DB()
 
-    assert alembic_version(db.conn) == "0004"
+    assert alembic_version(db.conn) == "0005"
     assert db.conn.execute("SELECT credits FROM credits WHERE user_id = 1").fetchone() == (500,)
     assert db.conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='quiz_history'").fetchone() is not None
     assert db.conn.execute("SELECT name FROM sqlite_master WHERE type='index' AND name='idx_quiz_history_user_quiz'").fetchone() is not None
@@ -299,7 +299,7 @@ def test_migration_0003_to_0004_adds_topics_and_thread_id(tmp_path, monkeypatch)
     monkeypatch.setattr("src.models.db.db.DB_PATH", db_path)
     db = DB()
 
-    assert alembic_version(db.conn) == "0004"
+    assert alembic_version(db.conn) == "0005"
     assert column_type(db.conn, "chat_history", "thread_id") == "INTEGER"
     assert column_type(db.conn, "cleaned_chat_history", "thread_id") == "INTEGER"
     assert db.conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='topics'").fetchone() is not None

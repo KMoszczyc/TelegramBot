@@ -33,6 +33,7 @@ from src.core.credit_amount import CreditAmount
 from src.core.job_persistance import JobPersistance
 from src.models.core.bot_state import BotState
 from src.models.core.credits import Credits
+from src.models.core.game_results import GameResultsLogger
 from src.models.data.command_args import CommandArgs
 from src.models.db.db import DB
 from src.models.events.event_manager import EventManager
@@ -75,6 +76,7 @@ class QuizCommands:
         self.bot_state = bot_state
         self.credits = credits
         self.db = db
+        self.game_results = GameResultsLogger(db)
         self.assets = assets
         self.users_df = self.db.load_table(Table.USERS)
         self.users_map = stats_utils.get_users_map(self.users_df)
@@ -218,7 +220,22 @@ class QuizCommands:
         await query.edit_message_reply_markup(reply_markup=None)
 
         time_elapsed = (core_utils.get_dt_now() - cached_quiz.start_dt).total_seconds()
+        quiz_thread_id = query.message.message_thread_id if query.message is not None else None
+        quiz_difficulty = getattr(cached_quiz, "difficulty", None)
+        quiz_category = getattr(cached_quiz, "category", None)
+        quiz_params = {"category": quiz_category} if quiz_category else None
+
         if time_elapsed > cached_quiz.seconds_to_answer:
+            self.game_results.record_quiz_result(
+                user_id=cached_quiz.user_id,
+                quiz_type="trivia",
+                outcome="timeout",
+                difficulty=quiz_difficulty,
+                attempts=1,
+                credit_change=0,
+                params=quiz_params,
+                thread_id=quiz_thread_id,
+            )
             message = stats_utils.escape_special_characters(
                 f"Time's out! You've had *{int(cached_quiz.seconds_to_answer)}s* to answer, yet it took you *{time_elapsed:.2f}s*, lol."
             )
@@ -236,6 +253,7 @@ class QuizCommands:
             user_credits, success = self.credits.update_credits(
                 user_id=cached_quiz.user_id, credit_change=credit_penalty, action_type=CreditActionType.QUIZ
             )
+            total_change = credit_penalty if success else 0
             message = (
                 f"Answer: *{query.data}* is incorrect. The correct answer was *{cached_quiz.correct_answer}*. You lose *{CreditAmount.format_credit_amount(abs(credit_penalty))}* credits [*{CreditAmount.format_credit_amount(user_credits)}* left] :["
                 if success
@@ -244,7 +262,18 @@ class QuizCommands:
             if core_utils.roll(CRITICAL_FAILURE_CHANCE) and (event := self.event_manager.get_random_event("quiz", "failure")):
                 effect = event.apply_effect(amount=credit_penalty)
                 self.credits.update_credits(cached_quiz.user_id, effect.credit_change, CreditActionType.QUIZ)
+                total_change += effect.credit_change
                 message += f"\n\n**Critical Failure!** {effect.message}"
+            self.game_results.record_quiz_result(
+                user_id=cached_quiz.user_id,
+                quiz_type="trivia",
+                outcome="loss",
+                difficulty=quiz_difficulty,
+                attempts=1,
+                credit_change=total_change,
+                params=quiz_params,
+                thread_id=quiz_thread_id,
+            )
             message = stats_utils.escape_special_characters(message)
             await core_utils.send_message(
                 update,
@@ -259,11 +288,24 @@ class QuizCommands:
         user_credits, _ = self.credits.update_credits(
             user_id=cached_quiz.user_id, credit_change=credit_payout, action_type=CreditActionType.QUIZ
         )
+        total_change = credit_payout
         message = f"Answer: *{query.data}* is correct! You receive *{CreditAmount.format_credit_amount(credit_payout)}* credits! [*{CreditAmount.format_credit_amount(user_credits)}* in total]"
         if core_utils.roll(CRITICAL_FAILURE_CHANCE) and (event := self.event_manager.get_random_event("quiz", "success")):
             effect = event.apply_effect(amount=credit_payout)
             self.credits.update_credits(cached_quiz.user_id, effect.credit_change, CreditActionType.QUIZ)
+            total_change += effect.credit_change
             message += f"\n\n**Critical Success!** {effect.message}"
+
+        self.game_results.record_quiz_result(
+            user_id=cached_quiz.user_id,
+            quiz_type="trivia",
+            outcome="win",
+            difficulty=quiz_difficulty,
+            attempts=1,
+            credit_change=total_change,
+            params=quiz_params,
+            thread_id=quiz_thread_id,
+        )
 
         message = stats_utils.escape_special_characters(message)
         await core_utils.send_message(
@@ -385,6 +427,16 @@ class QuizCommands:
             await self._remove_tip_button(context, cached_quiz)
 
             if chat_id is not None and person is not None:
+                self.game_results.record_quiz_result(
+                    user_id=user_id,
+                    quiz_type="map",
+                    outcome="timeout",
+                    difficulty=cached_quiz.get("difficulty"),
+                    tips_used=cached_quiz.get("tips_given", 0),
+                    attempts=0,
+                    credit_change=0,
+                    thread_id=thread_id,
+                )
                 quiz_instance = MapQuiz()
                 extended = cached_quiz.get("extended_description", False)
                 message = stats_utils.escape_special_characters(quiz_instance.format_timeout_message(person, extended=extended))
@@ -448,8 +500,23 @@ class QuizCommands:
 
             user_credits, _ = self.credits.update_credits(user_id=user_id, credit_change=reward, action_type=CreditActionType.QUIZ)
             message = quiz_instance.format_correct_message(person, reward, total_credits=user_credits, extended=extended)
+            credit_change = reward
+            outcome = "win"
         else:
             message = quiz_instance.format_wrong_message(person, extended=extended)
+            credit_change = 0
+            outcome = "loss"
+
+        self.game_results.record_quiz_result(
+            user_id=user_id,
+            quiz_type="map",
+            outcome=outcome,
+            difficulty=cached_quiz.get("difficulty"),
+            tips_used=cached_quiz.get("tips_given", 0),
+            attempts=1,
+            credit_change=credit_change,
+            thread_id=update.message.message_thread_id,
+        )
 
         message = stats_utils.escape_special_characters(message)
         await context.bot.send_message(
@@ -693,6 +760,17 @@ class QuizCommands:
             await self._remove_tip_button(context, cached_quiz)
 
             if chat_id is not None and country is not None:
+                self.game_results.record_quiz_result(
+                    user_id=user_id,
+                    quiz_type=quiz_class.QUIZ_TYPE,
+                    outcome="timeout",
+                    difficulty=cached_quiz.get("difficulty"),
+                    tips_used=cached_quiz.get("tips_given", 0),
+                    attempts=0,
+                    credit_change=0,
+                    params={"continent_specified": bool(cached_quiz.get("continent_specified", False))},
+                    thread_id=thread_id,
+                )
                 quiz_instance = quiz_class()
                 message = stats_utils.escape_special_characters(quiz_instance.format_timeout_message(country))
                 await context.bot.send_message(
@@ -750,8 +828,24 @@ class QuizCommands:
 
             user_credits, _ = self.credits.update_credits(user_id=user_id, credit_change=reward, action_type=CreditActionType.QUIZ)
             message = quiz_instance.format_correct_message(country, reward, total_credits=user_credits)
+            credit_change = reward
+            outcome = "win"
         else:
             message = quiz_instance.format_wrong_message(country)
+            credit_change = 0
+            outcome = "loss"
+
+        self.game_results.record_quiz_result(
+            user_id=user_id,
+            quiz_type=quiz_class.QUIZ_TYPE,
+            outcome=outcome,
+            difficulty=cached_quiz.get("difficulty"),
+            tips_used=cached_quiz.get("tips_given", 0),
+            attempts=1,
+            credit_change=credit_change,
+            params={"continent_specified": bool(cached_quiz.get("continent_specified", False))},
+            thread_id=update.message.message_thread_id,
+        )
 
         message = stats_utils.escape_special_characters(message)
         await context.bot.send_message(
@@ -831,6 +925,22 @@ class QuizCommands:
         total_credits = None
         if game.reward > 0:
             total_credits, _ = self.credits.update_credits(user_id=user_id, credit_change=game.reward, action_type=CreditActionType.QUIZ)
+        found_count = len(getattr(game, "guessed", set()))
+        total_count = getattr(game, "limit", None) or getattr(game, "target_count", 0)
+        tips_used = int(getattr(game, "tips_used", 0))
+        attempts = found_count + int(getattr(game, "strikes", 0))
+        is_complete = bool(total_count and found_count >= total_count)
+        self.game_results.record_quiz_result(
+            user_id=user_id,
+            quiz_type=quiz_type,
+            outcome="win" if is_complete else ("loss" if found_count == 0 else "timeout"),
+            difficulty=getattr(game, "difficulty", None),
+            tips_used=tips_used,
+            attempts=attempts,
+            credit_change=int(game.reward),
+            params={"found": found_count, "total": total_count},
+            thread_id=cached_quiz.get("thread_id"),
+        )
         text = stats_utils.escape_special_characters(game.render(game.format_result_line(total_credits)))
         await quiz_helpers.update_quiz_message(context, cached_quiz, text, build_replay_keyboard(quiz_type, user_id))
 
@@ -1318,6 +1428,25 @@ class QuizCommands:
         city = cached_quiz.get("city")
         if city is None:
             return
+        city_tips = (
+            int(cached_quiz.get("tips_given", 0))
+            + int(bool(cached_quiz.get("dist_tip_given", False)))
+            + int(bool(cached_quiz.get("super_tip_given", False)))
+        )
+        self.game_results.record_quiz_result(
+            user_id=user_id,
+            quiz_type=CityQuiz.QUIZ_TYPE,
+            outcome="timeout",
+            difficulty=cached_quiz.get("difficulty"),
+            tips_used=city_tips,
+            attempts=0,
+            credit_change=0,
+            params={
+                "filter_specified": bool(cached_quiz.get("filter_specified", False)),
+                "district": cached_quiz.get("district"),
+            },
+            thread_id=cached_quiz.get("thread_id"),
+        )
         quiz_instance = CityQuiz()
         message = stats_utils.escape_special_characters(quiz_instance.format_timeout_message(city))
 
@@ -1377,8 +1506,32 @@ class QuizCommands:
             reward, _ = CityQuiz.get_reward(cached_quiz["difficulty"], cached_quiz["filter_specified"], cached_quiz["tips_given"])
             user_credits, _ = self.credits.update_credits(user_id=user_id, credit_change=reward, action_type=CreditActionType.QUIZ)
             message = quiz_instance.format_correct_message(city, reward, total_credits=user_credits)
+            credit_change = reward
+            outcome = "win"
         else:
             message = quiz_instance.format_wrong_message(city)
+            credit_change = 0
+            outcome = "loss"
+
+        city_tips = (
+            int(cached_quiz.get("tips_given", 0))
+            + int(bool(cached_quiz.get("dist_tip_given", False)))
+            + int(bool(cached_quiz.get("super_tip_given", False)))
+        )
+        self.game_results.record_quiz_result(
+            user_id=user_id,
+            quiz_type=CityQuiz.QUIZ_TYPE,
+            outcome=outcome,
+            difficulty=cached_quiz.get("difficulty"),
+            tips_used=city_tips,
+            attempts=1,
+            credit_change=credit_change,
+            params={
+                "filter_specified": bool(cached_quiz.get("filter_specified", False)),
+                "district": cached_quiz.get("district"),
+            },
+            thread_id=update.message.message_thread_id,
+        )
 
         escaped_msg = stats_utils.escape_special_characters(message)
         map_buf = await asyncio.to_thread(
@@ -1601,8 +1754,33 @@ class QuizCommands:
             reward, _ = CityQuiz.get_reward(cached_quiz["difficulty"], cached_quiz["filter_specified"], cached_quiz["tips_given"])
             user_credits, _ = self.credits.update_credits(user_id=owner_id, credit_change=reward, action_type=CreditActionType.QUIZ)
             message = quiz_instance.format_correct_message(city, reward, total_credits=user_credits)
+            credit_change = reward
+            outcome = "win"
         else:
             message = quiz_instance.format_wrong_message(city)
+            credit_change = 0
+            outcome = "loss"
+
+        city_tips = (
+            int(cached_quiz.get("tips_given", 0))
+            + int(bool(cached_quiz.get("dist_tip_given", False)))
+            + int(bool(cached_quiz.get("super_tip_given", False)))
+        )
+        self.game_results.record_quiz_result(
+            user_id=owner_id,
+            quiz_type=CityQuiz.QUIZ_TYPE,
+            outcome=outcome,
+            difficulty=cached_quiz.get("difficulty"),
+            tips_used=city_tips,
+            attempts=1,
+            credit_change=credit_change,
+            params={
+                "filter_specified": bool(cached_quiz.get("filter_specified", False)),
+                "district": cached_quiz.get("district"),
+                "via_multiple_choice": True,
+            },
+            thread_id=cached_quiz.get("thread_id"),
+        )
 
         escaped_msg = stats_utils.escape_special_characters(message)
         map_buf = await asyncio.to_thread(
@@ -1783,10 +1961,30 @@ class QuizCommands:
             self.bot_state.wordle_cache.pop(user_id, None)
             reward = game.calculate_reward()
             user_credits, _ = self.credits.update_credits(user_id=user_id, credit_change=reward, action_type=CreditActionType.QUIZ)
+            self.game_results.record_quiz_result(
+                user_id=user_id,
+                quiz_type="wordle",
+                outcome="win",
+                tips_used=int(getattr(game, "tips_used", 0)),
+                attempts=len(game.guesses),
+                credit_change=reward,
+                params={"dataset": game.dataset_key, "word_length": game.word_length},
+                thread_id=cached_quiz.get("thread_id"),
+            )
             escaped_caption = WordlePresenter.build_win_caption(game, reward, user_credits)
             reply_markup = build_replay_keyboard("wordle", user_id)
         elif game.is_over:
             self.bot_state.wordle_cache.pop(user_id, None)
+            self.game_results.record_quiz_result(
+                user_id=user_id,
+                quiz_type="wordle",
+                outcome="loss",
+                tips_used=int(getattr(game, "tips_used", 0)),
+                attempts=len(game.guesses),
+                credit_change=0,
+                params={"dataset": game.dataset_key, "word_length": game.word_length},
+                thread_id=cached_quiz.get("thread_id"),
+            )
             escaped_caption = WordlePresenter.build_game_over_caption(game)
             reply_markup = build_replay_keyboard("wordle", user_id)
         else:
@@ -1907,6 +2105,16 @@ class QuizCommands:
 
         game: WordleGame = cached_quiz["game"]
         game.surrender()
+        self.game_results.record_quiz_result(
+            user_id=owner_id,
+            quiz_type="wordle",
+            outcome="surrender",
+            tips_used=int(getattr(game, "tips_used", 0)),
+            attempts=len(game.guesses),
+            credit_change=0,
+            params={"dataset": game.dataset_key, "word_length": game.word_length},
+            thread_id=cached_quiz.get("thread_id"),
+        )
 
         buf = render_wordle_board(game)
         escaped_caption = WordlePresenter.build_surrender_caption(game)
@@ -1939,6 +2147,16 @@ class QuizCommands:
 
         game: WordleGame = cached_quiz["game"]
         game.surrender()
+        self.game_results.record_quiz_result(
+            user_id=user_id,
+            quiz_type="wordle",
+            outcome="timeout",
+            tips_used=int(getattr(game, "tips_used", 0)),
+            attempts=len(game.guesses),
+            credit_change=0,
+            params={"dataset": game.dataset_key, "word_length": game.word_length},
+            thread_id=cached_quiz.get("thread_id"),
+        )
 
         buf = render_wordle_board(game)
         escaped_caption = WordlePresenter.build_timeout_caption(game)

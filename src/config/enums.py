@@ -198,6 +198,8 @@ class Table(Enum):
     UPDATED_MESSAGE_IDS = "updated_message_ids"
     QUIZ_HISTORY = "quiz_history"
     TOPICS = "topics"
+    QUIZ_RESULTS = "quiz_results"
+    TOURNAMENT_RESULTS = "tournament_results"
 
 
 class DBSaveMode(Enum):

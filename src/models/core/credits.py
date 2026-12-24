@@ -1,3 +1,4 @@
+import json
 import random
 
 import pandas as pd
@@ -47,11 +48,11 @@ class Credits:
 
         return stats_utils.escape_special_characters(message)
 
-    def update_credits(self, user_id, credit_change, action_type, bet_type=None, success=True, target_user_id=None):
+    def update_credits(self, user_id, credit_change, action_type, bet_type=None, success=True, target_user_id=None, metadata=None):
         if self.credits[user_id] + credit_change < 0:
             return 0, False
         self.credits[user_id] += credit_change
-        self.update_credit_history(user_id, credit_change, action_type, bet_type, success, target_user_id)
+        self.update_credit_history(user_id, credit_change, action_type, bet_type, success, target_user_id, metadata=metadata)
 
         return self.credits[user_id], True
 
@@ -74,10 +75,12 @@ class Credits:
         bet_type: RouletteBetType | None = None,
         success: bool | None = True,
         target_user_id=None,
+        metadata: dict | None = None,
     ):
         if success is None:
             success = True
         bet_type = bet_type.value if bet_type is not None else None
+        metadata_json = json.dumps(metadata, ensure_ascii=False) if metadata else None
         row = CreditHistoryRow(
             timestamp=stats_utils.get_dt_now(),
             user_id=user_id,
@@ -86,6 +89,7 @@ class Credits:
             action_type=action_type.value,
             bet_type=bet_type,
             success=success,
+            metadata=metadata_json,
         )
         new_entry = pd.DataFrame(columns=CREDIT_HISTORY_COLUMNS, data=[row.to_list()])
         self.save_credits(new_entry)
@@ -101,15 +105,11 @@ class Credits:
 
     def show_top_bet_leaderboard(self, users_map, command_args: CommandArgs):
         filtered_credit_history_df = self.preprocess_credit_history(command_args)
-        bet_history_df = filtered_credit_history_df[
-            filtered_credit_history_df["action_type"] == CreditActionType.BET.value
-        ]
+        bet_history_df = filtered_credit_history_df[filtered_credit_history_df["action_type"] == CreditActionType.BET.value]
         bet_amounts = sorted(
             (
                 (int(user_id), abs(int(credit_change)))
-                for user_id, credit_change in zip(
-                    bet_history_df["user_id"], bet_history_df["credit_change"], strict=False
-                )
+                for user_id, credit_change in zip(bet_history_df["user_id"], bet_history_df["credit_change"], strict=False)
             ),
             key=lambda item: item[1],
             reverse=True,
@@ -125,15 +125,12 @@ class Credits:
     def show_steal_leaderboard(self, users_map, command_args: CommandArgs):
         filtered_credit_history_df = self.preprocess_credit_history(command_args)
         steal_history_df = filtered_credit_history_df.loc[
-            (filtered_credit_history_df["action_type"] == CreditActionType.STEAL.value)
-            & filtered_credit_history_df["success"].astype(bool)
+            (filtered_credit_history_df["action_type"] == CreditActionType.STEAL.value) & filtered_credit_history_df["success"].astype(bool)
         ]
 
         grouping_user_col = "target_user_id" if command_args.user_id else "user_id"
         steal_amounts: dict[int, int] = {}
-        for user_id, credit_change in zip(
-            steal_history_df[grouping_user_col], steal_history_df["credit_change"], strict=False
-        ):
+        for user_id, credit_change in zip(steal_history_df[grouping_user_col], steal_history_df["credit_change"], strict=False):
             user_id = int(user_id)
             steal_amounts[user_id] = steal_amounts.get(user_id, 0) + abs(int(credit_change))
         sorted_steal_amounts = sorted(steal_amounts.items(), key=lambda item: item[1], reverse=True)

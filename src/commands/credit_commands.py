@@ -22,8 +22,8 @@ from src.config.enums import (
     Table,
 )
 from src.core.command_logger import CommandLogger
+from src.core.credit_amount import CreditAmount, CreditAmountAll
 from src.core.job_persistance import JobPersistance
-from src.core.credit_amount import CreditAmount
 from src.models.core.bot_state import BotState
 from src.models.core.credits import Credits
 from src.models.data.command_args import CommandArgs
@@ -128,20 +128,41 @@ class CreditCommands(QuizCommands, TournamentCommands):
             return
 
         bet_type_arg = command_args.string
+        is_all_in = isinstance(command_args.number, CreditAmountAll)
 
         message = stats_utils.escape_special_characters("The roulette is spinning...")
         await core_utils.send_message(update, context, MessageType.MARKDOWN_TEXT, message)
         await asyncio.sleep(5)
 
-        base_credit_change, message, success = self.roulette.play(update.effective_user.id, bet_size, bet_type_arg)
-        if success and core_utils.roll(CRITICAL_SUCCESS_CHANCE) and (event := self.event_manager.get_random_event("bet", "success")):
-            effect = event.apply_effect(amount=base_credit_change)
-            self.credits.update_credits(update.effective_user.id, effect.credit_change, CreditActionType.BET)
-            message += f"\n\n**Critical Success!** {effect.message}"
-        elif not success and core_utils.roll(CRITICAL_FAILURE_CHANCE) and (event := self.event_manager.get_random_event("bet", "failure")):
-            effect = event.apply_effect(amount=base_credit_change)
-            self.credits.update_credits(update.effective_user.id, effect.credit_change, CreditActionType.BET)
-            message += f"\n\n**Critical Failure!** {effect.message}"
+        base_credit_change, message, success = self.roulette.play(
+            update.effective_user.id, bet_size, bet_type_arg, all_in=is_all_in, record_history=False
+        )
+        if base_credit_change != 0:
+            critical_event = None
+            critical_change = 0
+            if success and core_utils.roll(CRITICAL_SUCCESS_CHANCE) and (event := self.event_manager.get_random_event("bet", "success")):
+                critical_event = "critical_success"
+                critical_change, suffix = self.roulette.apply_critical_event(update.effective_user.id, base_credit_change, True, event)
+                message += suffix
+            elif (
+                not success
+                and core_utils.roll(CRITICAL_FAILURE_CHANCE)
+                and (event := self.event_manager.get_random_event("bet", "failure"))
+            ):
+                critical_event = "critical_failure"
+                critical_change, suffix = self.roulette.apply_critical_event(update.effective_user.id, base_credit_change, False, event)
+                message += suffix
+
+            self.roulette.record_bet_history(
+                update.effective_user.id,
+                bet_type_arg,
+                bet_size,
+                base_credit_change,
+                success,
+                all_in=is_all_in,
+                critical_event=critical_event,
+                critical_change=critical_change,
+            )
 
         message = stats_utils.escape_special_characters(message)
         await core_utils.send_message(update, context, MessageType.MARKDOWN_TEXT, message)

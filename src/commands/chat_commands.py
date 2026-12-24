@@ -24,7 +24,7 @@ from src.config.constants import (
 from src.config.enums import ArgType, EmojiType, ErrorMessage, MessageType, MetricKind, PeriodFilterMode, Table
 from src.config.paths import CHAT_VIDEO_NOTES_DIR_PATH, USERS_PATH
 from src.core.client_api_handler import BOT_ID
-from src.core.command_logger import CommandLogger
+from src.core.command_logger import CommandLogger, canonicalize_command_name
 from src.core.job_persistance import JobPersistance
 from src.models.core.bot_state import BotState
 from src.models.data.command_args import CommandArgs
@@ -1104,7 +1104,7 @@ class ChatCommands:
         )
 
     async def cmd_command_usage(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        command_args = CommandArgs(args=context.args, expected_args=[ArgType.USER, ArgType.PERIOD], optional=[True, True])
+        command_args = CommandArgs(args=context.args, expected_args=[ArgType.USERS, ArgType.PERIOD], optional=[True, True])
         command_args = core_utils.parse_args(self.users_df, command_args)
 
         if command_args.error != "":
@@ -1125,14 +1125,41 @@ class ChatCommands:
     async def cmd_command_usage_chart(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         command_args = self._build_chart_command_args(
             context.args,
-            extra_named_args={"user": ArgType.USERS, "period": ArgType.PERIOD, "command": ArgType.STRING},
-            extra_aliases={"u": "user", "p": "period", "c": "command", "a": "all"},
+            expected_args=[ArgType.USERS, ArgType.PERIOD],
+            optional=[True, True],
+            extra_named_args={"command": ArgType.STRING},
+            extra_aliases={"c": "command", "a": "all"},
         )
         command_args = core_utils.parse_args(self.users_df, command_args)
 
-        command = command_args.named_args.get("command", "")
-        if command != "" and command not in self.command_logger.get_commands():
-            command_args.error += f'Command "{command}" does not exist.'
+        raw_command = command_args.named_args.get("command", "")
+        command = canonicalize_command_name(raw_command) if raw_command != "" else ""
+        if command != "":
+            command_args.named_args["command"] = command
+            if command not in self.command_logger.get_commands():
+                command_args.error += f'Command "{raw_command}" does not exist.'
+
+        has_topici = "topici" in command_args.named_args or "topic" in command_args.named_args
+        cutoff_ts = None
+        if command_args.error == "" and has_topici:
+            cutoff_ts = topics.get_topics_cutoff_timestamp(self.chat_df, self.topics_df)
+            raw_topici = (
+                command_args.named_args["topici"] if "topici" in command_args.named_args else command_args.named_args.get("topic", "")
+            )
+            sel = topics.resolve_topic_selection(
+                raw_topici,
+                self.topics_df,
+                self.chat_df,
+                self._current_thread_id(update),
+                bare_means_group=True,
+                force_group_by_topic=False,
+                cutoff_ts=cutoff_ts,
+            )
+            if sel.error:
+                command_args.error = sel.error
+            else:
+                command_args.topics = sel.selected_topics
+                command_args.group_by_topic = sel.group_by_topic
 
         if command_args.error != "":
             await core_utils.send_message(update, context, MessageType.TEXT, command_args.error)
@@ -1146,12 +1173,30 @@ class ChatCommands:
         text = core_utils.generate_response_headline(command_args, label="Command usage chart")
         command_usage_df = self.command_logger.preprocess_data(self.users_df, command_args)
 
-        commands = command_usage_df["command_name"].unique() if command == "" else command
-        users, has_selected_users = self._resolve_chart_users(command_args)
+        if command_args.topics or command_args.group_by_topic:
+            if cutoff_ts is None:
+                cutoff_ts = topics.get_topics_cutoff_timestamp(self.chat_df, self.topics_df)
+            command_usage_df = topics.attach_topic_names(command_usage_df, self.topics_df, cutoff_ts=cutoff_ts)
+            if command_args.topics:
+                command_usage_df = command_usage_df[command_usage_df["topic_name"].isin(command_args.topics)]
 
-        grouping_col = "username" if command != "" else "command_name"
-        selected_for_grouping = users if command != "" else commands
-        explicit_users = has_selected_users if command != "" else False
+        if command_args.group_by_topic:
+            grouping_col = "topic_name"
+            selected_for_grouping = (
+                list(command_args.topics)
+                if command_args.topics
+                else (command_usage_df["topic_name"].dropna().unique().tolist() if "topic_name" in command_usage_df.columns else [])
+            )
+            explicit_users = bool(command_args.topics)
+        elif command != "":
+            users, has_selected_users = self._resolve_chart_users(command_args)
+            grouping_col = "username"
+            selected_for_grouping = users
+            explicit_users = has_selected_users
+        else:
+            grouping_col = "command_name"
+            selected_for_grouping = command_usage_df["command_name"].unique()
+            explicit_users = False
 
         command_usage_counts = charts.aggregate_daily_counts(command_usage_df, grouping_col, "command_count")
         await self._send_generated_chart(

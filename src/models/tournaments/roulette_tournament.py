@@ -12,8 +12,18 @@ VALID_BET_TYPES = {bt.value for bt in RouletteBetType if bt != RouletteBetType.N
 class RouletteTournament(BaseTournament):
     """Multiplayer roulette tournament — players bet against the casino on shared spins."""
 
-    def __init__(self, chat_id: int, thread_id: int, host_user_id: int, host_username: str, credits_obj, buy_in: int, max_rounds: int):
-        super().__init__(chat_id, thread_id, host_user_id, host_username, credits_obj, buy_in, max_rounds)
+    def __init__(
+        self,
+        chat_id: int,
+        thread_id: int,
+        host_user_id: int,
+        host_username: str,
+        credits_obj,
+        buy_in: int,
+        max_rounds: int,
+        game_results=None,
+    ):
+        super().__init__(chat_id, thread_id, host_user_id, host_username, credits_obj, buy_in, max_rounds, game_results=game_results)
         self.bets: dict[int, tuple[RouletteBetType, int]] = {}
         self.round_history: list[dict] = []
 

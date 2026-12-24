@@ -47,7 +47,35 @@ MAX_INT = 2147483647
 EXCLUDED_USER_IDS = [6455867316, 6455867316, 1660481027, 1626698260, 1653222205, 1626673718, 2103796402]
 BOT_MESSAGE_RETENION_IN_MINUTES = 5
 negative_emojis = ["👎", "😢", "😭", "🤬", "🤡", "💩", "😫", "😩", "🥶", "🤨", "🧐", "🙃", "😒", "😠", "😣", "🗿"]
-CREDIT_HISTORY_COLUMNS = ["timestamp", "user_id", "target_user_id", "credit_change", "action_type", "bet_type", "success"]
+CREDIT_HISTORY_COLUMNS = ["timestamp", "user_id", "target_user_id", "credit_change", "action_type", "bet_type", "success", "metadata"]
+COMMAND_ALIAS_MAP: dict[str, str] = {
+    "guess_city": "guesscity",
+    "guess_flag": "guessflag",
+    "guess_capital": "guesscapital",
+    "guess_top_countries": "guesstopcountries",
+    "guess_top_cities": "guesstopcities",
+    "topcities": "guesstopcities",
+    "rewind": "recap",
+    "relationshipgraph": "relgraph",
+}
+COMMAND_PARAMS_ALLOWLIST: frozenset[str] = frozenset(
+    {
+        "bet",
+        "steal",
+        "gift",
+        "quiz",
+        "guesscity",
+        "guessperson",
+        "guessflag",
+        "guesscapital",
+        "guesstopcountries",
+        "guesstopcities",
+        "wordle",
+        "poker",
+        "tournament",
+        "cwel",
+    }
+)
 TIMEZONE = "Europe/Warsaw"
 SQLITE_IN_CHUNK_SIZE = 900
 INCREMENTAL_RELOAD_THRESHOLD = 10_000

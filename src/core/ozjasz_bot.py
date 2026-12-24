@@ -90,14 +90,14 @@ class OzjaszBot:
 
     def add_commands(self):
         commands_map = self.get_commands_map()
-        validated_commands_map = {
-            command_name: self.validate_command()(func) for command_name, func in commands_map.items()
-        }  # Validate chat_id via decorator
         counted_commands_map = {
-            command_name: self.command_logger.count_command(command_name)(func) for command_name, func in validated_commands_map.items()
-        }  # Apply the command counter decorator
+            command_name: self.command_logger.count_command(command_name)(func) for command_name, func in commands_map.items()
+        }  # Apply the command counter decorator inside validation
+        validated_commands_map = {
+            command_name: self.validate_command()(func) for command_name, func in counted_commands_map.items()
+        }  # Validate chat_id before counting
 
-        command_handlers = [CommandHandler(command_name, func) for command_name, func in counted_commands_map.items()]
+        command_handlers = [CommandHandler(command_name, func) for command_name, func in validated_commands_map.items()]
         self.application.add_handlers(command_handlers)
         self.application.add_error_handler(self.error_handler)
         self.application.add_handler(CallbackQueryHandler(self.quiz_commands.btn_quiz_tip_callback, pattern=f"^{QUIZ_TIP_CALLBACK_PREFIX}"))

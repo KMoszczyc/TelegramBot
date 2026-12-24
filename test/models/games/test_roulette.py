@@ -301,6 +301,7 @@ def test_apply_bet_winning_updates_balance_and_history(roulette):
         CreditActionType.BET,
         RouletteBetType.RED,
         True,
+        metadata={"bet_size": bet_size, "all_in": False, "rolled_number": 7, "rolled_result": "red"},
     )
 
 
@@ -327,6 +328,7 @@ def test_apply_bet_losing_updates_balance_and_history(roulette):
         CreditActionType.BET,
         RouletteBetType.BLACK,
         False,
+        metadata={"bet_size": bet_size, "all_in": False, "rolled_number": 7, "rolled_result": "red"},
     )
 
 
@@ -354,6 +356,7 @@ def test_apply_bet_special_rule_35x_payout(roulette):
         CreditActionType.BET,
         RouletteBetType.GREEN,
         True,
+        metadata={"bet_size": bet_size, "all_in": False, "rolled_number": 0, "rolled_result": "green"},
     )
 
 

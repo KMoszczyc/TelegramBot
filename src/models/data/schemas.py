@@ -37,9 +37,19 @@ class CreditHistoryRow:
     action_type: str
     bet_type: str | None
     success: bool
+    metadata: str | None = None
 
     def to_list(self) -> list:
-        return [self.timestamp, self.user_id, self.target_user_id, self.credit_change, self.action_type, self.bet_type, self.success]
+        return [
+            self.timestamp,
+            self.user_id,
+            self.target_user_id,
+            self.credit_change,
+            self.action_type,
+            self.bet_type,
+            self.success,
+            self.metadata,
+        ]
 
 
 chat_history_schema = pa.DataFrameSchema(
@@ -85,6 +95,8 @@ commands_usage_schema = pa.DataFrameSchema(
         "timestamp": pa.Column(pandas_engine.DateTime(tz=TIMEZONE)),  # datetime64[ns]
         "user_id": pa.Column(int),  # string
         "command_name": pa.Column(str),  # string
+        "params": pa.Column(str, nullable=True, required=False),
+        "thread_id": pa.Column("Int64", nullable=True, required=False, coerce=True),
     },
     name="commands_usage",
 )
@@ -136,6 +148,7 @@ credit_history_schema = pa.DataFrameSchema(
         "action_type": pa.Column(str),
         "bet_type": pa.Column(str),
         "success": pa.Column(bool),
+        "metadata": pa.Column(str, nullable=True, required=False),
     }
 )
 
@@ -163,6 +176,44 @@ topics_schema = pa.DataFrameSchema(
         "is_general": pa.Column(bool),
     },
     name="topics",
+)
+
+# 9. Quiz Results Schema
+quiz_results_schema = pa.DataFrameSchema(
+    {
+        "timestamp": pa.Column(pandas_engine.DateTime(tz=TIMEZONE)),
+        "user_id": pa.Column(int),
+        "quiz_type": pa.Column(str),
+        "outcome": pa.Column(str),
+        "difficulty": pa.Column(str, nullable=True),
+        "tips_used": pa.Column(int),
+        "attempts": pa.Column(int),
+        "credit_change": pa.Column(int),
+        "params": pa.Column(str, nullable=True, required=False),
+        "thread_id": pa.Column("Int64", nullable=True, required=False, coerce=True),
+    },
+    name="quiz_results",
+)
+
+# 10. Tournament Results Schema
+tournament_results_schema = pa.DataFrameSchema(
+    {
+        "tournament_id": pa.Column(str),
+        "timestamp": pa.Column(pandas_engine.DateTime(tz=TIMEZONE)),
+        "tournament_type": pa.Column(str),
+        "user_id": pa.Column(int),
+        "is_bot": pa.Column(bool),
+        "place": pa.Column(int),
+        "num_players": pa.Column(int),
+        "num_humans": pa.Column(int),
+        "buy_in": pa.Column(int),
+        "payout": pa.Column(int),
+        "net_profit": pa.Column(int),
+        "rounds_played": pa.Column(int),
+        "metadata": pa.Column(str, nullable=True, required=False),
+        "thread_id": pa.Column("Int64", nullable=True, required=False, coerce=True),
+    },
+    name="tournament_results",
 )
 
 #

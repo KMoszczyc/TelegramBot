@@ -29,6 +29,7 @@ from src.core.credit_amount import CreditAmount
 from src.core.job_persistance import JobPersistance
 from src.models.core.bot_state import BotState
 from src.models.core.credits import Credits
+from src.models.core.game_results import GameResultsLogger
 from src.models.data.command_args import CommandArgs
 from src.models.db.db import DB
 from src.models.tournaments.base_tournament import BaseTournament
@@ -54,6 +55,7 @@ class TournamentCommands:
         self.bot_state = bot_state
         self.credits = credits
         self.db = db
+        self.game_results = GameResultsLogger(db)
         self.assets = assets
         self.users_df = self.db.load_table(Table.USERS)
         self.users_map = stats_utils.get_users_map(self.users_df)
@@ -214,10 +216,13 @@ class TournamentCommands:
                 auto_runout=False,
                 auto_bot_turns=False,
                 bot_state=self.bot_state,
+                game_results=self.game_results,
             )
             reply_markup = tournament.build_lobby_keyboard()
         else:
-            tournament = RouletteTournament(chat_id, thread_id, user_id, username, self.credits, buy_in, max_rounds)
+            tournament = RouletteTournament(
+                chat_id, thread_id, user_id, username, self.credits, buy_in, max_rounds, game_results=self.game_results
+            )
             reply_markup = None
 
         self.active_tournaments[chat_id] = tournament

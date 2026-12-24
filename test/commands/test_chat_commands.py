@@ -566,6 +566,56 @@ async def test_cmd_command_usage_chart_nonexistent_command(mocker, chat_commands
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "args",
+    [
+        ["1w"],
+        ["user_a", "month"],
+        ["user_a", "1w", "-c", "fun"],
+    ],
+)
+async def test_cmd_command_usage_chart_accepts_inline_args(mocker, chat_commands, update, context, args):
+    context.args = args
+    mocker.patch("src.commands.chat_commands.charts.generate_plot", return_value="/fake/chart.png")
+    mock_send = mocker.patch("src.commands.chat_commands.core_utils.send_message", new_callable=AsyncMock)
+
+    await chat_commands.cmd_command_usage_chart(update, context)
+
+    mock_send.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flag", ["--user", "-u", "--period", "-p"])
+async def test_cmd_command_usage_chart_rejects_removed_named_args(mocker, chat_commands, update, context, flag):
+    context.args = [flag, "1w"]
+
+    await chat_commands.cmd_command_usage_chart(update, context)
+
+    text = sent_text(context)
+    assert text != ""
+
+
+@pytest.mark.asyncio
+async def test_cmd_command_usage_chart_accepts_topici(mocker, chat_commands, update, context):
+    context.args = ["--topici"]
+    chat_commands.command_logger.preprocess_data.return_value = pd.DataFrame(
+        {
+            "timestamp": [pd.Timestamp("2025-01-06 12:00", tz=TIMEZONE)],
+            "user_id": [111],
+            "username": ["user_a"],
+            "command_name": ["fun"],
+            "thread_id": pd.array([10], dtype="Int64"),
+        }
+    )
+    mock_send = mocker.patch.object(chat_commands, "_send_generated_chart", new_callable=AsyncMock)
+
+    await chat_commands.cmd_command_usage_chart(update, context)
+
+    mock_send.assert_awaited_once()
+    assert mock_send.call_args.kwargs["grouping_col"] == "topic_name"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     ("method_name", "expected_metric_kind", "args"),
     [
         pytest.param("cmd_spamchart", MetricKind.COUNT, ["--view", "grid", "--top", "4", "--all"], id="spamchart_flags"),
