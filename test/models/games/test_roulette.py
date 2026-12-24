@@ -448,3 +448,240 @@ def test_roulette_loss_is_exact_for_huge_amounts(roulette):
     assert success is False
     assert credit_change == -amount
     assert roulette.credits.credits[USER_ID] == 0
+
+
+# ── placements, multi-bet & interactive session ──────────────────────
+
+
+@pytest.mark.parametrize(
+    "token, expected_type, expected_target, expected_key, expected_mult",
+    [
+        pytest.param("0", RouletteBetType.GREEN, None, "green", 35, id="zero_unifies_with_green"),
+        pytest.param("n0", RouletteBetType.GREEN, None, "green", 35, id="n0_unifies_with_green"),
+        pytest.param("#0", RouletteBetType.GREEN, None, "green", 35, id="hash0_unifies_with_green"),
+        pytest.param("green", RouletteBetType.GREEN, None, "green", 35, id="green"),
+        pytest.param("17", RouletteBetType.SINGLE_NUMBER, 17, "n17", 35, id="num_17"),
+        pytest.param("n36", RouletteBetType.SINGLE_NUMBER, 36, "n36", 35, id="num_36"),
+        pytest.param("#1", RouletteBetType.SINGLE_NUMBER, 1, "n1", 35, id="num_1"),
+        pytest.param("d1", RouletteBetType.DOZEN, 1, "d1", 2, id="d1"),
+        pytest.param("1-12", RouletteBetType.DOZEN, 1, "d1", 2, id="1-12"),
+        pytest.param("2nd12", RouletteBetType.DOZEN, 2, "d2", 2, id="2nd12"),
+        pytest.param("25-36", RouletteBetType.DOZEN, 3, "d3", 2, id="25-36"),
+        pytest.param("col1", RouletteBetType.COLUMN, 1, "c1", 2, id="col1"),
+        pytest.param("c2", RouletteBetType.COLUMN, 2, "c2", 2, id="c2"),
+        pytest.param("column3", RouletteBetType.COLUMN, 3, "c3", 2, id="column3"),
+        pytest.param("1-18", RouletteBetType.LOW, None, "low", 1, id="low_alias"),
+        pytest.param("19-36", RouletteBetType.HIGH, None, "high", 1, id="high_alias"),
+        pytest.param("RED", RouletteBetType.RED, None, "red", 1, id="uppercase_red"),
+    ],
+)
+def test_parse_placement_valid(token, expected_type, expected_target, expected_key, expected_mult):
+    from src.models.games.roulette import parse_placement
+
+    placement = parse_placement(token)
+    assert placement is not None
+    assert placement.bet_type == expected_type
+    assert placement.target == expected_target
+    assert placement.key == expected_key
+    assert placement.payout_multiplier == expected_mult
+
+
+@pytest.mark.parametrize("token", ["", "37", "-1", "d4", "col0", "purple", "single_number"])
+def test_parse_placement_invalid(token):
+    from src.models.games.roulette import parse_placement
+
+    assert parse_placement(token) is None
+
+
+@pytest.mark.parametrize(
+    "token, rolled_number, expected_won, expected_mult",
+    [
+        pytest.param("green", 0, True, 35, id="green_wins_0"),
+        pytest.param("green", 1, False, -1, id="green_loses_1"),
+        pytest.param("17", 17, True, 35, id="num17_wins_17"),
+        pytest.param("17", 0, False, -1, id="num17_loses_0"),
+        pytest.param("d1", 0, False, -1, id="d1_loses_0"),
+        pytest.param("d1", 1, True, 2, id="d1_wins_1"),
+        pytest.param("d1", 12, True, 2, id="d1_wins_12"),
+        pytest.param("d1", 13, False, -1, id="d1_loses_13"),
+        pytest.param("d2", 13, True, 2, id="d2_wins_13"),
+        pytest.param("d2", 24, True, 2, id="d2_wins_24"),
+        pytest.param("d3", 25, True, 2, id="d3_wins_25"),
+        pytest.param("d3", 36, True, 2, id="d3_wins_36"),
+        pytest.param("c1", 0, False, -1, id="c1_loses_0"),
+        pytest.param("c1", 1, True, 2, id="c1_wins_1"),
+        pytest.param("c2", 2, True, 2, id="c2_wins_2"),
+        pytest.param("c3", 3, True, 2, id="c3_wins_3"),
+        pytest.param("c3", 36, True, 2, id="c3_wins_36"),
+        pytest.param("c1", 36, False, -1, id="c1_loses_36"),
+    ],
+)
+def test_placement_evaluate_boundaries(token, rolled_number, expected_won, expected_mult):
+    from src.models.games.roulette import parse_placement
+
+    placement = parse_placement(token)
+    assert placement is not None
+    assert placement.evaluate(rolled_number) == (expected_won, expected_mult)
+
+
+@pytest.mark.parametrize(
+    "args, balance, expected_kind, expected_mode, expected_pool, expected_all_in",
+    [
+        pytest.param([], 1000, "open_slip", "chips", 0, False, id="bare_bet_opens_chips"),
+        pytest.param(["500"], 1000, "open_slip", "split", 500, False, id="amount_opens_split"),
+        pytest.param(["1e4"], 20000, "open_slip", "split", 10000, False, id="scientific_amount_opens_split"),
+        pytest.param(["all"], 1000, "open_slip", "split", 1000, True, id="all_opens_split_all_in"),
+        pytest.param(["red", "200"], 1000, "instant_spin", "chips", 0, False, id="legacy_2arg_red"),
+        pytest.param(["17", "1000"], 1000, "instant_spin", "chips", 0, True, id="2arg_num_exact_balance_all_in"),
+        pytest.param(["low"], 1000, "error", "chips", 0, False, id="single_placement_error"),
+        pytest.param(["red", "100", "extra"], 1000, "error", "chips", 0, False, id="too_many_args_error"),
+        pytest.param([], 0, "error", "chips", 0, False, id="zero_balance_bare_bet"),
+        pytest.param(["500"], 100, "error", "chips", 0, False, id="pool_exceeds_balance"),
+    ],
+)
+def test_parse_bet_invocation(args, balance, expected_kind, expected_mode, expected_pool, expected_all_in):
+    from src.models.games.roulette import parse_bet_invocation
+
+    inv = parse_bet_invocation(args, balance)
+    assert inv.kind == expected_kind
+    if expected_kind == "open_slip":
+        assert inv.mode.value == expected_mode
+        assert inv.pool_amount == expected_pool
+        assert inv.pool_is_all_in is expected_all_in
+    elif expected_kind == "instant_spin":
+        assert inv.is_all_in is expected_all_in
+    else:
+        assert inv.error != ""
+
+
+@pytest.mark.parametrize(
+    "bet_arg, rolled_num, expected_change, expected_success",
+    [
+        pytest.param("0", 0, 3500, True, id="zero_hits_35x"),
+        pytest.param("17", 17, 3500, True, id="single_num_hits_35x"),
+        pytest.param("17", 18, -100, False, id="single_num_misses"),
+        pytest.param("1-12", 12, 200, True, id="dozen_hits_2x"),
+        pytest.param("1-12", 13, -100, False, id="dozen_misses"),
+        pytest.param("col3", 3, 200, True, id="column_hits_2x"),
+        pytest.param("col3", 0, -100, False, id="column_zero_misses"),
+    ],
+)
+def test_play_new_single_placements(roulette, monkeypatch, bet_arg, rolled_num, expected_change, expected_success):
+    monkeypatch.setattr("src.models.games.roulette.random.choice", lambda _: rolled_num)
+    change, _, success = roulette.play(USER_ID, 100, bet_arg, record_history=False)
+    assert change == expected_change
+    assert success is expected_success
+    assert roulette.credits.credits[USER_ID] == DEFAULT_BALANCE + expected_change
+
+
+def test_play_multi_push_win_loss_and_metadata(roulette, monkeypatch):
+    from src.models.games.roulette import parse_placement
+
+    red = parse_placement("red")
+    black = parse_placement("black")
+    num17 = parse_placement("17")
+    assert red and black and num17
+
+    monkeypatch.setattr("src.models.games.roulette.random.choice", lambda _: 17)
+    res_push = roulette.play_multi(USER_ID, [(red, 500), (black, 500)], record_history=True)
+    assert res_push.ok is True
+    assert res_push.base_credit_change == 0
+    assert res_push.is_all_in is True
+    assert res_push.summary_bet_type == RouletteBetType.MULTI
+    assert roulette.credits.credits[USER_ID] == DEFAULT_BALANCE
+    call_kwargs = roulette.credits.update_credit_history.call_args.kwargs
+    assert len(call_kwargs["metadata"]["bets"]) == 2
+
+    roulette.credits.update_credit_history.reset_mock()
+    monkeypatch.setattr("src.models.games.roulette.random.choice", lambda _: 17)
+    res_single = roulette.play_multi(USER_ID, [(num17, 100)], record_history=True)
+    assert res_single.ok is True
+    assert res_single.summary_bet_type == RouletteBetType.SINGLE_NUMBER
+    assert res_single.base_credit_change == 3500
+    assert res_single.is_all_in is False
+
+
+def test_roulette_session_split_remainder_mode_switch_undo_and_keyboard():
+    from src.models.games.roulette import (
+        RouletteInputMode,
+        RouletteSession,
+        RouletteTab,
+        build_roulette_keyboard,
+        parse_roulette_callback_data,
+    )
+
+    session = RouletteSession.create(
+        chat_id=1,
+        thread_id=None,
+        user_id=USER_ID,
+        username="Alice",
+        mode=RouletteInputMode.SPLIT,
+        pool_amount=10_000,
+    )
+    balance = 20_000
+
+    for key in ("low", "odd", "n17"):
+        changed, _ = session.handle_betting_action("p", key, balance)
+        assert changed is True
+
+    resolved = session.get_resolved_stakes(balance)
+    assert [amt for _, amt in resolved] == [3334, 3333, 3333]
+    assert sum(amt for _, amt in resolved) == 10_000
+
+    changed, _ = session.handle_betting_action("mode", "", balance)
+    assert changed is True
+    assert session.mode == RouletteInputMode.CHIPS
+    assert [amt for _, amt in session.get_resolved_stakes(balance)] == [3334, 3333, 3333]
+
+    changed, _ = session.handle_betting_action("ch", "1k", balance)
+    assert changed is True
+    changed, _ = session.handle_betting_action("p", "low", balance)
+    assert changed is True
+    assert session.get_resolved_stakes(balance)[0][1] == 4334
+
+    changed, _ = session.handle_betting_action("undo", "", balance)
+    assert changed is True
+    assert session.get_resolved_stakes(balance)[0][1] == 3334
+
+    changed, _ = session.handle_betting_action("clear", "", balance)
+    assert changed is True
+    assert session.get_resolved_stakes(balance) == []
+
+    changed, _ = session.handle_betting_action("undo", "", balance)
+    assert changed is True
+    assert len(session.get_resolved_stakes(balance)) == 3
+
+    for tab in (RouletteTab.OUTSIDE, RouletteTab.NUMBERS):
+        session.handle_betting_action("tab", tab.value, balance)
+        kb = build_roulette_keyboard(session, balance)
+        for row in kb.inline_keyboard:
+            for btn in row:
+                assert btn.callback_data is not None
+                assert len(btn.callback_data.encode("utf-8")) <= 64
+                parsed = parse_roulette_callback_data(btn.callback_data)
+                assert parsed is not None
+                assert parsed[0] == session.session_id
+
+
+def test_roulette_session_custom_amount():
+    from src.models.games.roulette import RouletteInputMode, RouletteSession
+
+    session = RouletteSession.create(
+        chat_id=1,
+        thread_id=None,
+        user_id=USER_ID,
+        username="Alice",
+        mode=RouletteInputMode.SPLIT,
+        pool_amount=1000,
+    )
+    ok, _ = session.apply_custom_amount("25000", wallet_balance=50_000)
+    assert ok is True
+    assert session.pool_amount == 25_000
+
+    ok_too_high, _ = session.apply_custom_amount("100000", wallet_balance=50_000)
+    assert ok_too_high is False
+
+    ok_all, _ = session.apply_custom_amount("all", wallet_balance=50_000)
+    assert ok_all is True
+    assert session.pool_is_all_in is True
+    assert session.effective_pool(50_000) == 50_000

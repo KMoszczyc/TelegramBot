@@ -16,9 +16,13 @@ from src.config.enums import CreditActionType
 from src.core.command_logger import canonicalize_command_name
 from src.core.credit_amount import CreditAmount
 from src.models.data.command_args import CommandArgs
+from src.models.games.roulette import placement_from_metadata_dict
 
-PLAYABLE_BET_TYPES: frozenset[str] = frozenset({"red", "black", "green", "odd", "even", "high", "low", "single_number"})
+PLAYABLE_BET_TYPES: frozenset[str] = frozenset(
+    {"red", "black", "green", "odd", "even", "high", "low", "single_number", "dozen", "column", "multi"}
+)
 STANDARD_BET_TYPES: frozenset[str] = frozenset({"red", "black", "green", "odd", "even", "high", "low"})
+EVEN_MONEY_BET_TYPES: frozenset[str] = frozenset({"red", "black", "odd", "even", "high", "low"})
 HIGH_PAYOUT_BET_TYPES: frozenset[str] = frozenset({"green", "single_number"})
 BET_TYPE_BADGES: dict[str, str] = {
     "green": "🟢 green",
@@ -29,6 +33,9 @@ BET_TYPE_BADGES: dict[str, str] = {
     "high": "🔼 high",
     "low": "🔽 low",
     "single_number": "🎯 num",
+    "dozen": "🔢 dozen",
+    "column": "📊 col",
+    "multi": "🎲 multi",
 }
 SHIFT_OFFSETS_SECONDS: tuple[int, ...] = (3600, -3600, 7200, -7200)
 NORMALIZED_BET_COLUMNS: list[str] = [
@@ -45,6 +52,8 @@ NORMALIZED_BET_COLUMNS: list[str] = [
     "all_in",
     "rolled_number",
     "rolled_result",
+    "pure_win_prob",
+    "pure_expected_profit",
 ]
 COMPACT_SUFFIXES: tuple[tuple[int, str], ...] = (
     (12, "T"),
@@ -190,6 +199,8 @@ def get_pure_wheel_win_prob(bet_type: str) -> Fraction:
             wins = sum(1 for n in ROULETTE_NUMBERS if n > 18)
         case "low":
             wins = sum(1 for n in ROULETTE_NUMBERS if 1 <= n <= 18)
+        case "dozen" | "column":
+            wins = 12
         case "single_number":
             wins = 1
         case _:
@@ -199,7 +210,12 @@ def get_pure_wheel_win_prob(bet_type: str) -> Fraction:
 
 def get_pure_wheel_payout_multiplier(bet_type: str) -> int:
     """Return the pure-wheel profit multiplier (excluding critical events) for a bet type."""
-    return 35 if bet_type.strip().lower() in {"green", "single_number"} else 1
+    normalized = bet_type.strip().lower()
+    if normalized in {"green", "single_number"}:
+        return 35
+    if normalized in {"dozen", "column"}:
+        return 2
+    return 1
 
 
 def compute_pure_expected_profit(bet_type: str, bet_size: int) -> Fraction:
@@ -207,6 +223,32 @@ def compute_pure_expected_profit(bet_type: str, bet_size: int) -> Fraction:
     win_prob = get_pure_wheel_win_prob(bet_type)
     multiplier = get_pure_wheel_payout_multiplier(bet_type)
     return int(bet_size) * (win_prob * multiplier - (1 - win_prob))
+
+
+def compute_spin_pure_wheel_metrics(
+    bet_type: str,
+    bet_size: int,
+    metadata: dict | None = None,
+) -> tuple[Fraction, Fraction]:
+    """Compute exact (win_prob, expected_profit) for a single spin across all 37 wheel slots."""
+    raw_bets = metadata.get("bets") if isinstance(metadata, dict) else None
+    if isinstance(raw_bets, list) and raw_bets:
+        parsed_bets = [placement_from_metadata_dict(entry) for entry in raw_bets]
+        if all(placement is not None and stake > 0 for placement, stake in parsed_bets):
+            total_slots = len(ROULETTE_NUMBERS)
+            if total_slots > 0:
+                nets = [
+                    sum(stake * placement.evaluate(n)[1] for placement, stake in parsed_bets if placement is not None)
+                    for n in ROULETTE_NUMBERS
+                ]
+                win_prob = Fraction(sum(1 for net_n in nets if net_n > 0), total_slots)
+                expected_profit = Fraction(sum(nets), total_slots)
+                return win_prob, expected_profit
+
+    normalized = bet_type.strip().lower()
+    if normalized == "multi":
+        return Fraction(18, 37), Fraction(-int(bet_size), 37)
+    return get_pure_wheel_win_prob(normalized), compute_pure_expected_profit(normalized, bet_size)
 
 
 def parse_bet_metadata(raw_metadata: object) -> dict:
@@ -242,8 +284,12 @@ def derive_bet_size(bet_type: str, base_change: int, won: bool, metadata: dict) 
             pass
 
     base_int = int(base_change)
-    if bet_type.strip().lower() in {"green", "single_number"} and won and base_int > 0:
-        return base_int // 35
+    normalized = bet_type.strip().lower()
+    if won and base_int > 0:
+        if normalized in {"green", "single_number"}:
+            return base_int // 35
+        if normalized in {"dozen", "column"}:
+            return base_int // 2
     return abs(base_int)
 
 
@@ -452,6 +498,7 @@ def normalize_bet_history(
                 rolled_number = None
 
         rolled_result = str(meta["rolled_result"]).strip().lower() if meta.get("rolled_result") is not None else None
+        pure_win_prob, pure_expected_profit = compute_spin_pure_wheel_metrics(bet_type, bet_size, meta)
 
         spins.append(
             {
@@ -468,6 +515,8 @@ def normalize_bet_history(
                 "metadata": meta,
                 "rolled_number": rolled_number,
                 "rolled_result": rolled_result,
+                "pure_win_prob": pure_win_prob,
+                "pure_expected_profit": pure_expected_profit,
             }
         )
         if not meta:
@@ -521,6 +570,9 @@ def compute_streaks_and_extremes(filtered_df: pd.DataFrame) -> StreakAndExtremes
                     cur_green_drought += 1
                     if cur_green_drought > user_max_green_drought:
                         user_max_green_drought = cur_green_drought
+                continue
+
+            if bet_type not in EVEN_MONEY_BET_TYPES:
                 continue
 
             has_even_money_bets = True
@@ -724,14 +776,28 @@ def build_bet_stats_report(normalized_df: pd.DataFrame, command_args: CommandArg
     filtered_df = filtered_df.sort_values("timestamp", kind="mergesort")
     total_bets = len(filtered_df)
 
+    has_pure_win_prob_col = "pure_win_prob" in filtered_df.columns
+    has_pure_ev_col = "pure_expected_profit" in filtered_df.columns
+
     rows: list[BetTypeRow] = []
+    expected_wins_frac = Fraction(0, 1)
     for bet_type, group in filtered_df.groupby("bet_type", sort=False):
         bt = str(bet_type)
         bets = len(group)
         wins = int(group["won"].astype(bool).sum())
         bet_sum = sum(int(v) for v in group["bet_size"])
         profit = sum(int(v) for v in group["profit"])
-        expected_profit = sum((compute_pure_expected_profit(bt, int(v)) for v in group["bet_size"]), Fraction(0, 1))
+        if has_pure_ev_col:
+            group_expected_profit = sum((v for v in group["pure_expected_profit"]), Fraction(0, 1))
+        else:
+            group_expected_profit = sum((compute_pure_expected_profit(bt, int(v)) for v in group["bet_size"]), Fraction(0, 1))
+
+        if has_pure_win_prob_col:
+            group_expected_wins = sum((v for v in group["pure_win_prob"]), Fraction(0, 1))
+        else:
+            group_expected_wins = bets * get_pure_wheel_win_prob(bt)
+        expected_wins_frac += group_expected_wins
+
         rows.append(
             BetTypeRow(
                 bet_type=bt,
@@ -739,17 +805,16 @@ def build_bet_stats_report(normalized_df: pd.DataFrame, command_args: CommandArg
                 share_pct=bets / total_bets * 100.0,
                 wins=wins,
                 win_rate_pct=wins / bets * 100.0,
-                expected_win_rate_pct=float(get_pure_wheel_win_prob(bt) * 100),
+                expected_win_rate_pct=float(group_expected_wins / bets * 100),
                 bet_sum=bet_sum,
                 profit=profit,
                 profit_pct=_safe_pct(profit, bet_sum),
-                expected_profit=expected_profit,
+                expected_profit=group_expected_profit,
             )
         )
     rows.sort(key=lambda r: (-r.bets, -r.profit, r.bet_type))
 
     total_wins = sum(r.wins for r in rows)
-    expected_wins_frac = sum((r.bets * get_pure_wheel_win_prob(r.bet_type) for r in rows), Fraction(0, 1))
     total_bet_sum = sum(r.bet_sum for r in rows)
     total_profit = sum(r.profit for r in rows)
     expected_profit = sum((r.expected_profit for r in rows), Fraction(0, 1))
@@ -759,6 +824,14 @@ def build_bet_stats_report(normalized_df: pd.DataFrame, command_args: CommandArg
     critical_count = len(critical_df)
     critical_net = sum(int(v) for v in critical_df["critical_change"]) if critical_count > 0 else 0
 
+    ev_series = (
+        filtered_df["pure_expected_profit"]
+        if has_pure_ev_col
+        else (
+            compute_pure_expected_profit(str(bt), int(bsize))
+            for bt, bsize in zip(filtered_df["bet_type"], filtered_df["bet_size"], strict=False)
+        )
+    )
     spins = [
         BetStatsSpinPoint(
             spin_index=i + 1,
@@ -767,10 +840,10 @@ def build_bet_stats_report(normalized_df: pd.DataFrame, command_args: CommandArg
             bet_type=str(bt),
             bet_size=int(bsize),
             profit=int(prof),
-            expected_profit=compute_pure_expected_profit(str(bt), int(bsize)),
+            expected_profit=ev,
             won=bool(w),
         )
-        for i, (ts, uid, bt, bsize, prof, w) in enumerate(
+        for i, (ts, uid, bt, bsize, prof, w, ev) in enumerate(
             zip(
                 filtered_df["timestamp"],
                 filtered_df["user_id"],
@@ -778,6 +851,7 @@ def build_bet_stats_report(normalized_df: pd.DataFrame, command_args: CommandArg
                 filtered_df["bet_size"],
                 filtered_df["profit"],
                 filtered_df["won"],
+                ev_series,
                 strict=False,
             )
         )
@@ -888,7 +962,11 @@ def _format_user_tag(user_id: int | None, session: BetStatsSession) -> str:
 
 
 def _format_bet_type_label(bet_type: str) -> str:
-    return "num" if bet_type == "single_number" else bet_type[:5]
+    if bet_type == "single_number":
+        return "num"
+    if bet_type == "column":
+        return "col"
+    return bet_type[:5]
 
 
 def _render_breakdown_table(report: BetStatsReport) -> str:

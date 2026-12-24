@@ -6,7 +6,7 @@ from src.config.enums import RouletteBetType, TournamentState, TournamentType
 from src.core.credit_amount import CreditAmount
 from src.models.tournaments.base_tournament import BaseTournament, RoundResult
 
-VALID_BET_TYPES = {bt.value for bt in RouletteBetType if bt != RouletteBetType.NONE and bt != RouletteBetType.SINGLE_NUMBER}
+VALID_BET_TYPES = {"red", "black", "green", "odd", "even", "high", "low"}
 
 
 class RouletteTournament(BaseTournament):

@@ -18,6 +18,7 @@ from src.config.constants import (
     QUIZ_REPLAY_CALLBACK_PREFIX,
     QUIZ_TIP_CALLBACK_PREFIX,
     RECAP_CALLBACK_PREFIX,
+    ROULETTE_CALLBACK_PREFIX,
     TOP_CITIES_TIP_CALLBACK_PREFIX,
     TOP_COUNTRIES_TIP_CALLBACK_PREFIX,
     TOURNAMENT_LOBBY_CALLBACK_PREFIX,
@@ -127,6 +128,9 @@ class OzjaszBot:
         self.application.add_handler(
             CallbackQueryHandler(self.credit_commands.btn_betstats_callback, pattern=f"^{BETSTATS_CALLBACK_PREFIX}")
         )
+        self.application.add_handler(
+            CallbackQueryHandler(self.credit_commands.btn_roulette_callback, pattern=f"^{ROULETTE_CALLBACK_PREFIX}")
+        )
         self.application.add_handler(CallbackQueryHandler(self.quiz_commands.btn_quiz_callback))
         self.application.add_handler(MessageHandler(filters.TEXT & (~filters.COMMAND), self.quiz_commands.handle_map_quiz_answer), group=1)
         self.application.add_handler(MessageHandler(filters.TEXT & (~filters.COMMAND), self.quiz_commands.handle_flag_quiz_answer), group=3)
@@ -144,6 +148,9 @@ class OzjaszBot:
             MessageHandler(filters.TEXT & (~filters.COMMAND), self.quiz_commands.handle_top_cities_answer), group=7
         )
         self.application.add_handler(MessageHandler(filters.TEXT & (~filters.COMMAND), self.quiz_commands.handle_wordle_answer), group=8)
+        self.application.add_handler(
+            MessageHandler(filters.TEXT & (~filters.COMMAND), self.credit_commands.handle_roulette_custom_amount_message), group=9
+        )
 
     def get_commands_map(self):
         return {

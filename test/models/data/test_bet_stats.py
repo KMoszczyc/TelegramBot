@@ -451,3 +451,108 @@ def test_generate_betstats_chart(rows):
     finally:
         if os.path.exists(path):
             os.remove(path)
+
+
+@pytest.mark.parametrize(
+    "bet_type, expected_prob, expected_mult",
+    [
+        pytest.param("dozen", Fraction(12, 37), 2, id="dozen"),
+        pytest.param("column", Fraction(12, 37), 2, id="column"),
+    ],
+)
+def test_dozen_and_column_pure_wheel_odds(bet_type, expected_prob, expected_mult):
+    assert bet_stats.get_pure_wheel_win_prob(bet_type) == expected_prob
+    assert bet_stats.get_pure_wheel_payout_multiplier(bet_type) == expected_mult
+
+
+def test_compute_spin_pure_wheel_metrics_multi_hedged_and_combo():
+    hedged_meta = {
+        "bets": [
+            {"key": "red", "bet_type": "red", "stake": 5000},
+            {"key": "black", "bet_type": "black", "stake": 5000},
+        ]
+    }
+    win_prob, ev = bet_stats.compute_spin_pure_wheel_metrics("multi", 10_000, hedged_meta)
+    assert win_prob == Fraction(0, 37)
+    assert ev == Fraction(-10_000, 37)
+
+    combo_meta = {
+        "bets": [
+            {"key": "low", "bet_type": "low", "stake": 5000},
+            {"key": "n17", "bet_type": "single_number", "target": 17, "stake": 1000},
+        ]
+    }
+    win_prob_c, ev_c = bet_stats.compute_spin_pure_wheel_metrics("multi", 6000, combo_meta)
+    assert win_prob_c == Fraction(18, 37)
+    assert ev_c == Fraction(-6000, 37)
+
+
+def test_bet_stats_multi_dozen_column_excluded_from_1to1_streaks_and_table_width():
+    rows = [
+        _make_ch_row(
+            1,
+            "2026-01-05T10:00:00+01:00",
+            1,
+            2000,
+            "dozen",
+            1,
+            metadata=json.dumps(
+                {
+                    "bet_size": 1000,
+                    "all_in": False,
+                    "rolled_number": 5,
+                    "rolled_result": "red",
+                    "bets": [{"key": "d1", "bet_type": "dozen", "target": 1, "stake": 1000, "won": True, "net": 2000}],
+                }
+            ),
+        ),
+        _make_ch_row(
+            2,
+            "2026-01-05T10:01:00+01:00",
+            1,
+            -1000,
+            "column",
+            0,
+            metadata=json.dumps(
+                {
+                    "bet_size": 1000,
+                    "all_in": False,
+                    "rolled_number": 5,
+                    "rolled_result": "red",
+                    "bets": [{"key": "c1", "bet_type": "column", "target": 1, "stake": 1000, "won": False, "net": -1000}],
+                }
+            ),
+        ),
+        _make_ch_row(
+            3,
+            "2026-01-05T10:02:00+01:00",
+            1,
+            0,
+            "multi",
+            0,
+            metadata=json.dumps(
+                {
+                    "bet_size": 1000,
+                    "all_in": False,
+                    "rolled_number": 17,
+                    "rolled_result": "black",
+                    "bets": [
+                        {"key": "red", "bet_type": "red", "stake": 500, "won": False, "net": -500},
+                        {"key": "black", "bet_type": "black", "stake": 500, "won": True, "net": 500},
+                    ],
+                }
+            ),
+        ),
+    ]
+    norm = bet_stats.normalize_bet_history(pd.DataFrame(rows))
+    report = bet_stats.build_bet_stats_report(norm, CommandArgs())
+
+    assert report.total_bets == 3
+    assert report.streaks.has_even_money_bets is False
+    assert report.streaks.longest_win_streak == 0
+    assert report.streaks.longest_loss_streak == 0
+    assert {r.bet_type for r in report.rows} == {"dozen", "column", "multi"}
+
+    table = bet_stats._render_breakdown_table(report)
+    for line in table.splitlines():
+        assert len(line) <= bet_stats.TABLE_WIDTH

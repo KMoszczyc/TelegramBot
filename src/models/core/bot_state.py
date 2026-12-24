@@ -1,5 +1,6 @@
 import datetime
 import logging
+import time
 from collections import OrderedDict, defaultdict
 from zoneinfo import ZoneInfo
 
@@ -11,11 +12,14 @@ from src.config.constants import (
     MAX_REMINDERS_DAILY_USAGE,
     MAX_STEAL_CREDITS_DAILY,
     RECAP_CACHE_MAX_SIZE,
+    ROULETTE_SESSION_CACHE_MAX_SIZE,
+    ROULETTE_SESSION_TTL_SECONDS,
     TIMEZONE,
 )
 from src.config.enums import HolyTextType
 from src.models.data.bet_stats import BetStatsSession
 from src.models.data.recap import RecapSession
+from src.models.games.roulette import RouletteSession, RouletteSessionPhase
 from src.models.quizzes.capital_quiz import CapitalQuiz
 from src.models.quizzes.city_quiz import CityQuiz
 from src.models.quizzes.flag_quiz import FlagQuiz
@@ -45,6 +49,9 @@ class BotState:
         self.quiz_replay_cache = defaultdict(dict)
         self.recap_cache: OrderedDict[str, RecapSession] = OrderedDict()
         self.betstats_cache: OrderedDict[str, BetStatsSession] = OrderedDict()
+        self.roulette_sessions: OrderedDict[str, RouletteSession] = OrderedDict()
+        self.active_roulette_slips: dict[tuple[int, int], str] = {}
+        self.roulette_message_map: dict[tuple[int, int], str] = {}
 
         self.run_schedules(job_queue)
 
@@ -183,4 +190,97 @@ class BotState:
         session = self.betstats_cache.get(session_id)
         if session is not None:
             self.betstats_cache.move_to_end(session_id)
+        return session
+
+    def _ensure_roulette_caches(self) -> None:
+        if not hasattr(self, "roulette_sessions"):
+            self.roulette_sessions = OrderedDict()
+        if not hasattr(self, "active_roulette_slips"):
+            self.active_roulette_slips = {}
+        if not hasattr(self, "roulette_message_map"):
+            self.roulette_message_map = {}
+
+    def _remove_roulette_session(self, session_id: str) -> None:
+        session = self.roulette_sessions.pop(session_id, None)
+        if session is None:
+            return
+        user_key = (session.chat_id, session.user_id)
+        if self.active_roulette_slips.get(user_key) == session_id:
+            self.active_roulette_slips.pop(user_key, None)
+        if session.message_id is not None:
+            msg_key = (session.chat_id, session.message_id)
+            if self.roulette_message_map.get(msg_key) == session_id:
+                self.roulette_message_map.pop(msg_key, None)
+
+    def _prune_expired_roulette_sessions(self, now: float | None = None) -> None:
+        current = time.time() if now is None else now
+        expired_ids = [sid for sid, sess in self.roulette_sessions.items() if current - sess.updated_at > ROULETTE_SESSION_TTL_SECONDS]
+        for sid in expired_ids:
+            self._remove_roulette_session(sid)
+
+    def save_roulette_session(self, session: RouletteSession) -> None:
+        """Store a roulette session with TTL pruning and LRU bounds, updating lookup indexes."""
+        self._ensure_roulette_caches()
+        self._prune_expired_roulette_sessions()
+
+        self.roulette_sessions[session.session_id] = session
+        self.roulette_sessions.move_to_end(session.session_id)
+
+        user_key = (session.chat_id, session.user_id)
+        if session.phase == RouletteSessionPhase.BETTING:
+            self.active_roulette_slips[user_key] = session.session_id
+        elif self.active_roulette_slips.get(user_key) == session.session_id:
+            self.active_roulette_slips.pop(user_key, None)
+
+        if session.message_id is not None:
+            msg_key = (session.chat_id, session.message_id)
+            self.roulette_message_map[msg_key] = session.session_id
+
+        while len(self.roulette_sessions) > ROULETTE_SESSION_CACHE_MAX_SIZE:
+            oldest_id, _ = next(iter(self.roulette_sessions.items()))
+            self._remove_roulette_session(oldest_id)
+
+    def get_roulette_session(self, session_id: str) -> RouletteSession | None:
+        """Return a roulette session if present and unexpired, refreshing its LRU position."""
+        self._ensure_roulette_caches()
+        session = self.roulette_sessions.get(session_id)
+        if session is None:
+            return None
+        if time.time() - session.updated_at > ROULETTE_SESSION_TTL_SECONDS:
+            self._remove_roulette_session(session_id)
+            return None
+        self.roulette_sessions.move_to_end(session_id)
+        return session
+
+    def get_active_roulette_session(self, chat_id: int, user_id: int) -> RouletteSession | None:
+        """Return the active BETTING roulette session for (chat_id, user_id), if unexpired."""
+        self._ensure_roulette_caches()
+        sid = self.active_roulette_slips.get((chat_id, user_id))
+        if sid is None:
+            return None
+        session = self.get_roulette_session(sid)
+        if session is None or session.phase != RouletteSessionPhase.BETTING:
+            self.active_roulette_slips.pop((chat_id, user_id), None)
+            return None
+        return session
+
+    def get_roulette_session_by_message(self, chat_id: int, message_id: int) -> RouletteSession | None:
+        """Return the roulette session associated with (chat_id, message_id), if unexpired."""
+        self._ensure_roulette_caches()
+        sid = self.roulette_message_map.get((chat_id, message_id))
+        if sid is None:
+            return None
+        session = self.get_roulette_session(sid)
+        if session is None:
+            self.roulette_message_map.pop((chat_id, message_id), None)
+            return None
+        return session
+
+    def close_active_roulette_session(self, chat_id: int, user_id: int) -> RouletteSession | None:
+        """Close and return any open BETTING roulette session for (chat_id, user_id)."""
+        session = self.get_active_roulette_session(chat_id, user_id)
+        if session is None:
+            return None
+        session.phase = RouletteSessionPhase.CLOSED
+        self.active_roulette_slips.pop((chat_id, user_id), None)
         return session

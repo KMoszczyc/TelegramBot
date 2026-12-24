@@ -132,6 +132,9 @@ class RouletteBetType(Enum):
     HIGH = "high"
     LOW = "low"
     SINGLE_NUMBER = "single_number"
+    DOZEN = "dozen"
+    COLUMN = "column"
+    MULTI = "multi"
 
 
 class CreditActionType(Enum):
