@@ -103,7 +103,7 @@ class DB:
             if df.empty:
                 df[col] = pd.Series(dtype=f"datetime64[ns, {TIMEZONE}]")
                 continue
-            df[col] = pd.to_datetime(df[col], utc=True).dt.tz_convert(TIMEZONE).astype(f"datetime64[ns, {TIMEZONE}]")
+            df[col] = pd.to_datetime(df[col], format="ISO8601", utc=True).dt.tz_convert(TIMEZONE).astype(f"datetime64[ns, {TIMEZONE}]")
         return df
 
     def _normalize_nullable_ints(self, df: pd.DataFrame, int_columns: list[str]) -> pd.DataFrame:

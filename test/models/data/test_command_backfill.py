@@ -212,3 +212,32 @@ def test_find_existing_rows_to_enrich(ex_params, ex_thread, chat_params, chat_th
         ]
     )
     assert find_existing_rows_to_enrich(existing, chat_cmds, tolerance_seconds=10, check_shifted_windows=True) == expected
+
+
+def test_mixed_iso8601_timestamp_precisions_load_and_backfill(tmp_path):
+    """Mixed whole-second (from chat_history) and microsecond (from decorator) ISO timestamps must parse cleanly."""
+    db = _create_temp_db(tmp_path)
+    db.conn.execute(
+        "INSERT INTO commands_usage (timestamp, user_id, command_name) VALUES (?, ?, ?)",
+        ("2025-10-29T12:13:40+01:00", 10, "bet"),
+    )
+    db.conn.execute(
+        "INSERT INTO commands_usage (timestamp, user_id, command_name) VALUES (?, ?, ?)",
+        ("2025-10-29T12:13:40.740367+01:00", 11, "steal"),
+    )
+    db.conn.execute(
+        "INSERT INTO cleaned_chat_history "
+        "(message_id, timestamp, user_id, final_username, text, reaction_emojis, reaction_user_ids, message_type, thread_id) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (1, "2025-10-29T12:13:40+01:00", 10, "alice", "/bet red 10", "[]", "[]", "text", 3),
+    )
+    db.conn.commit()
+
+    loaded = db.load_table(Table.COMMANDS_USAGE)
+    assert len(loaded) == 2
+    assert loaded["timestamp"].dt.tz is not None
+
+    summary = backfill_commands_usage(db, REGISTERED_COMMANDS, dry_run=False, fix_shifted_timestamps=True, normalize_aliases=True)
+    assert summary.existing_rows_enriched == 1
+    assert summary.rows_inserted == 0
+    db.conn.close()

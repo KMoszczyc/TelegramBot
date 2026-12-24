@@ -145,7 +145,7 @@ def parse_chat_command(
 
 
 def _to_utc_ns(series: pd.Series) -> pd.Series:
-    return pd.to_datetime(series, utc=True)
+    return pd.to_datetime(series, format="ISO8601", utc=True)
 
 
 def extract_chat_commands(
@@ -200,7 +200,7 @@ def extract_chat_commands(
         return empty, skipped_unknown, skipped_other_bot
 
     result = pd.DataFrame(rows, columns=COMMANDS_USAGE_COLUMNS)
-    result["timestamp"] = pd.to_datetime(result["timestamp"], utc=True).dt.tz_convert(TIMEZONE)
+    result["timestamp"] = pd.to_datetime(result["timestamp"], format="ISO8601", utc=True).dt.tz_convert(TIMEZONE)
     result["thread_id"] = pd.to_numeric(result["thread_id"], errors="coerce").astype("Int64")
     return result, skipped_unknown, skipped_other_bot
 

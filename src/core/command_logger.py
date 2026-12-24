@@ -59,7 +59,7 @@ class CommandLogger:
                         }
                     ]
                 )
-                new_entry["timestamp"] = pd.to_datetime(new_entry["timestamp"], utc=True).dt.tz_convert(TIMEZONE)
+                new_entry["timestamp"] = pd.to_datetime(new_entry["timestamp"], format="ISO8601", utc=True).dt.tz_convert(TIMEZONE)
                 new_entry["thread_id"] = pd.to_numeric(new_entry["thread_id"], errors="coerce").astype("Int64")
 
                 self.db.save_dataframe(new_entry, Table.COMMANDS_USAGE, DBSaveMode.APPEND)
@@ -88,7 +88,7 @@ class CommandLogger:
             if col not in commands_usage_df.columns:
                 commands_usage_df[col] = None
 
-        commands_usage_df["timestamp"] = pd.to_datetime(commands_usage_df["timestamp"], utc=True).dt.tz_convert(TIMEZONE)
+        commands_usage_df["timestamp"] = pd.to_datetime(commands_usage_df["timestamp"], format="ISO8601", utc=True).dt.tz_convert(TIMEZONE)
         commands_usage_df["thread_id"] = pd.to_numeric(commands_usage_df["thread_id"], errors="coerce").astype("Int64")
         self.commands = [canonicalize_command_name(c) for c in commands_usage_df["command_name"].dropna().unique().tolist()]
         self.commands = list(dict.fromkeys(self.commands))
@@ -104,7 +104,7 @@ class CommandLogger:
         users_lookup = users_df[["final_username"]].copy()
         merged = filtered_df.merge(users_lookup, left_on="user_id", right_index=True, how="left")
         filtered_df["username"] = merged["final_username"].to_numpy()
-        filtered_df["timestamp"] = pd.to_datetime(filtered_df["timestamp"], utc=True).dt.tz_convert(TIMEZONE)
+        filtered_df["timestamp"] = pd.to_datetime(filtered_df["timestamp"], format="ISO8601", utc=True).dt.tz_convert(TIMEZONE)
         filtered_df = filter_by_time_df(filtered_df, command_args)
 
         selected_users = command_args.selected_users
