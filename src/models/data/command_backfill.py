@@ -102,6 +102,8 @@ class BackfillSummary:
     shifted_rows_fixed: int = 0
     alias_rows_found: int = 0
     alias_rows_normalized: int = 0
+    existing_rows_to_enrich: int = 0
+    existing_rows_enriched: int = 0
     rows_to_insert: int = 0
     rows_inserted: int = 0
 
@@ -378,6 +380,67 @@ def _apply_alias_normalization(db: DB, alias_rows: list[tuple[int, str, str]]) -
     return normalized
 
 
+def find_existing_rows_to_enrich(
+    existing_df: pd.DataFrame,
+    chat_cmds_df: pd.DataFrame,
+    *,
+    tolerance_seconds: int = 10,
+    check_shifted_windows: bool = True,
+) -> list[tuple[int, str | None, int | None]]:
+    """Find matched existing commands_usage rows with NULL params or thread_id that can be filled from chat history."""
+    if existing_df is None or existing_df.empty or chat_cmds_df is None or chat_cmds_df.empty:
+        return []
+
+    chat_groups = _build_group_index(chat_cmds_df)
+    used_chat_idx: set[int] = set()
+    offsets: tuple[int, ...] = (0, *SHIFT_OFFSETS_SECONDS) if check_shifted_windows else (0,)
+
+    existing_ts_utc = _to_utc_ns(existing_df["timestamp"])
+    id_col = existing_df["id"].tolist() if "id" in existing_df.columns else list(existing_df.index)
+    ex_params_col = existing_df["params"].tolist() if "params" in existing_df.columns else [None] * len(existing_df)
+    ex_thread_col = existing_df["thread_id"].tolist() if "thread_id" in existing_df.columns else [None] * len(existing_df)
+
+    chat_params_map = chat_cmds_df["params"].to_dict() if "params" in chat_cmds_df.columns else {}
+    chat_thread_map = chat_cmds_df["thread_id"].to_dict() if "thread_id" in chat_cmds_df.columns else {}
+
+    enrichments: list[tuple[int, str | None, int | None]] = []
+    for row_id, user_id, cmd_name, ts_utc, ex_params, ex_thread in zip(
+        id_col, existing_df["user_id"], existing_df["command_name"], existing_ts_utc, ex_params_col, ex_thread_col, strict=False
+    ):
+        key = (int(user_id), canonicalize_command_name(str(cmd_name)))
+        cands = chat_groups.get(key)
+        if not cands:
+            continue
+        match = _find_best_match(ts_utc, cands, used_chat_idx, offsets, tolerance_seconds)
+        if match is None:
+            continue
+        cand_idx, _cand_ts, _err = match
+        used_chat_idx.add(cand_idx)
+
+        chat_params = chat_params_map.get(cand_idx)
+        chat_thread = chat_thread_map.get(cand_idx)
+
+        new_params = str(chat_params) if (pd.isna(ex_params) and pd.notna(chat_params)) else None
+        new_thread = int(chat_thread) if (pd.isna(ex_thread) and pd.notna(chat_thread)) else None
+        if new_params is not None or new_thread is not None:
+            enrichments.append((int(row_id), new_params, new_thread))
+
+    return enrichments
+
+
+def _apply_existing_enrichment(db: DB, enrichments: list[tuple[int, str | None, int | None]]) -> int:
+    updated = 0
+    for row_id, new_params, new_thread in enrichments:
+        cur = db.conn.execute(
+            "UPDATE commands_usage SET params = COALESCE(params, ?), thread_id = COALESCE(thread_id, ?) WHERE id = ?",
+            (new_params, new_thread, row_id),
+        )
+        if cur.rowcount > 0:
+            updated += 1
+    db.conn.commit()
+    return updated
+
+
 def backfill_commands_usage(
     db: DB,
     known_commands: set[str] | frozenset[str] = REGISTERED_COMMANDS,
@@ -385,6 +448,7 @@ def backfill_commands_usage(
     dry_run: bool = True,
     fix_shifted_timestamps: bool = False,
     normalize_aliases: bool = False,
+    enrich_existing: bool = True,
     tolerance_seconds: int = 10,
     bot_usernames: set[str] | frozenset[str] | None = DEFAULT_BOT_USERNAMES,
 ) -> BackfillSummary:
@@ -412,6 +476,17 @@ def backfill_commands_usage(
         existing_df = db.load_table(Table.COMMANDS_USAGE)
 
     check_shifted = not (fix_shifted_timestamps and not dry_run)
+    if enrich_existing:
+        enrichments = find_existing_rows_to_enrich(
+            existing_df,
+            chat_cmds_df,
+            tolerance_seconds=tolerance_seconds,
+            check_shifted_windows=check_shifted,
+        )
+        summary.existing_rows_to_enrich = len(enrichments)
+        if not dry_run and enrichments:
+            summary.existing_rows_enriched = _apply_existing_enrichment(db, enrichments)
+
     missing_df = find_missing_command_rows(
         chat_cmds_df,
         existing_df,

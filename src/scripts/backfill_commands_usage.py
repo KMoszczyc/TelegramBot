@@ -21,6 +21,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Normalize legacy command alias names (e.g. relationshipgraph -> relgraph) in commands_usage.",
     )
+    parser.add_argument(
+        "--no-enrich-existing",
+        action="store_true",
+        help="Skip populating NULL params and thread_id on matched existing commands_usage rows.",
+    )
     parser.add_argument("--tolerance", type=int, default=10, help="Timestamp matching tolerance in seconds (default: 10).")
     return parser
 
@@ -34,6 +39,7 @@ def main(argv: list[str] | None = None) -> int:
         dry_run=args.dry_run,
         fix_shifted_timestamps=args.fix_shifted_timestamps,
         normalize_aliases=args.normalize_aliases,
+        enrich_existing=not args.no_enrich_existing,
         tolerance_seconds=args.tolerance,
     )
 
@@ -45,10 +51,12 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  skipped_duplicates:    {summary.skipped_duplicates}")
     print(f"  shifted_rows_found:    {summary.shifted_rows_found}")
     print(f"  shifted_rows_fixed:    {summary.shifted_rows_fixed}")
-    print(f"  alias_rows_found:      {summary.alias_rows_found}")
-    print(f"  alias_rows_normalized: {summary.alias_rows_normalized}")
-    print(f"  rows_to_insert:        {summary.rows_to_insert}")
-    print(f"  rows_inserted:         {summary.rows_inserted}")
+    print(f"  alias_rows_found:        {summary.alias_rows_found}")
+    print(f"  alias_rows_normalized:   {summary.alias_rows_normalized}")
+    print(f"  existing_rows_to_enrich: {summary.existing_rows_to_enrich}")
+    print(f"  existing_rows_enriched:  {summary.existing_rows_enriched}")
+    print(f"  rows_to_insert:          {summary.rows_to_insert}")
+    print(f"  rows_inserted:           {summary.rows_inserted}")
     return 0
 
 

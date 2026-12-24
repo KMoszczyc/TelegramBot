@@ -13,6 +13,7 @@ from src.models.data.command_backfill import (
     backfill_commands_usage,
     detect_shifted_timestamps,
     extract_chat_commands,
+    find_existing_rows_to_enrich,
     find_missing_command_rows,
     parse_chat_command,
 )
@@ -143,6 +144,8 @@ def test_backfill_commands_usage_dry_run_apply_and_idempotency(tmp_path):
     assert dry.shifted_rows_found == 1
     assert dry.shifted_rows_fixed == 0
     assert dry.alias_rows_found == 1
+    assert dry.existing_rows_to_enrich == 1
+    assert dry.existing_rows_enriched == 0
     assert dry.rows_to_insert == 1
     assert dry.rows_inserted == 0
     assert db.count_rows(Table.COMMANDS_USAGE) == 2
@@ -150,17 +153,62 @@ def test_backfill_commands_usage_dry_run_apply_and_idempotency(tmp_path):
     applied = backfill_commands_usage(db, REGISTERED_COMMANDS, dry_run=False, fix_shifted_timestamps=True, normalize_aliases=True)
     assert applied.shifted_rows_fixed == 1
     assert applied.alias_rows_normalized == 1
+    assert applied.existing_rows_enriched == 1
     assert applied.rows_inserted == 1
     assert db.count_rows(Table.COMMANDS_USAGE) == 3
 
     loaded = db.load_table(Table.COMMANDS_USAGE)
     assert "relationshipgraph" not in loaded["command_name"].values
     assert "relgraph" in loaded["command_name"].values
+    bet_row = loaded[loaded["command_name"] == "bet"].iloc[0]
+    assert bet_row["params"] == json.dumps({"args": ["red", "100"]})
+    assert bet_row["thread_id"] == 7
 
     # Second run must be a no-op (idempotent).
     rerun = backfill_commands_usage(db, REGISTERED_COMMANDS, dry_run=False, fix_shifted_timestamps=True, normalize_aliases=True)
     assert rerun.shifted_rows_found == 0
     assert rerun.alias_rows_found == 0
+    assert rerun.existing_rows_to_enrich == 0
+    assert rerun.existing_rows_enriched == 0
     assert rerun.rows_to_insert == 0
     assert rerun.rows_inserted == 0
     db.conn.close()
+
+
+@pytest.mark.parametrize(
+    ("ex_params", "ex_thread", "chat_params", "chat_thread", "offset_hours", "expected"),
+    [
+        pytest.param(None, None, '{"args": ["red", "10"]}', 5, 0, [(1, '{"args": ["red", "10"]}', 5)], id="fills_both_nulls"),
+        pytest.param(None, 99, '{"args": ["red", "10"]}', 5, 0, [(1, '{"args": ["red", "10"]}', None)], id="preserves_existing_thread"),
+        pytest.param('{"args": ["old"]}', None, '{"args": ["new"]}', 5, 0, [(1, None, 5)], id="preserves_existing_params"),
+        pytest.param('{"args": ["old"]}', 99, '{"args": ["new"]}', 5, 0, [], id="skips_when_both_present"),
+        pytest.param(None, None, None, None, 0, [], id="skips_when_chat_has_nothing"),
+        pytest.param(None, None, '{"args": ["red", "10"]}', 5, 1, [(1, '{"args": ["red", "10"]}', 5)], id="matches_shifted_1h"),
+    ],
+)
+def test_find_existing_rows_to_enrich(ex_params, ex_thread, chat_params, chat_thread, offset_hours, expected):
+    base = pd.Timestamp("2026-12-01 12:00:00", tz=TIMEZONE)
+    existing = pd.DataFrame(
+        [
+            {
+                "id": 1,
+                "timestamp": base + pd.Timedelta(hours=offset_hours),
+                "user_id": 10,
+                "command_name": "bet",
+                "params": ex_params,
+                "thread_id": ex_thread,
+            }
+        ]
+    )
+    chat_cmds = pd.DataFrame(
+        [
+            {
+                "timestamp": base,
+                "user_id": 10,
+                "command_name": "bet",
+                "params": chat_params,
+                "thread_id": chat_thread,
+            }
+        ]
+    )
+    assert find_existing_rows_to_enrich(existing, chat_cmds, tolerance_seconds=10, check_shifted_windows=True) == expected
