@@ -4,9 +4,11 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pandas as pd
 import pytest
+import telegram
 
 from src.commands.credit_commands import CreditCommands
 from src.config.enums import CreditActionType, MessageType
+from src.core import utils as core_utils
 from src.models.core.bot_state import BotState
 from src.models.data import bet_stats
 
@@ -61,8 +63,8 @@ def _sample_ch_df() -> pd.DataFrame:
 
 
 @pytest.mark.asyncio
-async def test_cmd_bet_stats_default_sends_html_table(mocker):
-    send_mock = mocker.patch("src.commands.credit_commands.core_utils.send_message", new_callable=AsyncMock)
+async def test_cmd_bet_stats_default_sends_rich_table(mocker):
+    rich_mock = mocker.patch("src.commands.credit_commands.core_utils.send_rich_message", new_callable=AsyncMock)
     cmd = _build_credit_commands(_sample_ch_df())
     update = MagicMock()
     context = MagicMock()
@@ -70,12 +72,42 @@ async def test_cmd_bet_stats_default_sends_html_table(mocker):
 
     await cmd.cmd_bet_stats(update, context)
 
-    send_mock.assert_awaited_once()
-    call = send_mock.call_args
-    assert call.args[2] == MessageType.TEXT
+    rich_mock.assert_awaited_once()
+    call = rich_mock.call_args
+    assert "<table bordered striped compact>" in call.args[2]
     assert "<pre>" in call.args[3]
     assert call.kwargs["reply_markup"] is not None
     assert len(cmd.bot_state.betstats_cache) == 1
+
+
+@pytest.mark.asyncio
+async def test_send_rich_message_falls_back_on_telegram_error(mocker):
+    send_mock = mocker.patch("src.core.utils.send_message", new_callable=AsyncMock)
+    update = MagicMock()
+    update.effective_chat.id = -100123
+    update.message.message_thread_id = 7
+    context = MagicMock()
+    context.bot._post = AsyncMock(side_effect=telegram.error.BadRequest("Method not found"))
+
+    await core_utils.send_rich_message(update, context, "<table></table>", "<pre>fallback</pre>")
+
+    context.bot._post.assert_awaited_once()
+    assert context.bot._post.call_args.args[0] == "sendRichMessage"
+    send_mock.assert_awaited_once()
+    assert send_mock.call_args.args[3] == "<pre>fallback</pre>"
+
+
+@pytest.mark.asyncio
+async def test_edit_rich_message_falls_back_on_telegram_error():
+    context = MagicMock()
+    context.bot._post = AsyncMock(side_effect=telegram.error.BadRequest("Unsupported"))
+    context.bot.edit_message_text = AsyncMock()
+
+    await core_utils.edit_rich_message(context, -100123, 42, "<table></table>", "<pre>fallback</pre>")
+
+    context.bot._post.assert_awaited_once()
+    context.bot.edit_message_text.assert_awaited_once()
+    assert context.bot.edit_message_text.call_args.kwargs["text"] == "<pre>fallback</pre>"
 
 
 @pytest.mark.asyncio
@@ -118,6 +150,7 @@ async def test_cmd_bet_stats_empty_returns_friendly_message(mocker):
 @pytest.mark.asyncio
 async def test_btn_betstats_callback_toggles_views_and_handles_noop_and_expired(mocker):
     send_mock = mocker.patch("src.commands.credit_commands.core_utils.send_message", new_callable=AsyncMock)
+    rich_mock = mocker.patch("src.commands.credit_commands.core_utils.send_rich_message", new_callable=AsyncMock)
     cmd = _build_credit_commands(_sample_ch_df())
     update = MagicMock()
     context = MagicMock()
@@ -126,6 +159,7 @@ async def test_btn_betstats_callback_toggles_views_and_handles_noop_and_expired(
 
     session = next(iter(cmd.bot_state.betstats_cache.values()))
     send_mock.reset_mock()
+    rich_mock.reset_mock()
 
     noop_query = MagicMock()
     noop_query.data = f"betstats:{session.session_id}:view:stats"
@@ -133,6 +167,7 @@ async def test_btn_betstats_callback_toggles_views_and_handles_noop_and_expired(
     update.callback_query = noop_query
     await cmd.btn_betstats_callback(update, context)
     send_mock.assert_not_awaited()
+    rich_mock.assert_not_awaited()
     noop_query.answer.assert_awaited_once()
 
     chart_query = MagicMock()
@@ -149,7 +184,7 @@ async def test_btn_betstats_callback_toggles_views_and_handles_noop_and_expired(
     chart_path = session.chart_path
 
     try:
-        send_mock.reset_mock()
+        rich_mock.reset_mock()
         stats_query = MagicMock()
         stats_query.data = f"betstats:{session.session_id}:view:stats"
         stats_query.message = MagicMock()
@@ -159,7 +194,7 @@ async def test_btn_betstats_callback_toggles_views_and_handles_noop_and_expired(
         await cmd.btn_betstats_callback(update, context)
         assert session.active_view == bet_stats.BetStatsView.STATS
         assert session.is_media_message is False
-        assert send_mock.call_args.args[2] == MessageType.TEXT
+        rich_mock.assert_awaited_once()
         stats_query.message.delete.assert_awaited_once()
     finally:
         if chart_path and os.path.exists(chart_path):

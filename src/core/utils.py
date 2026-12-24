@@ -653,6 +653,71 @@ async def send_message(
             )
 
 
+async def send_rich_message(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    rich_html: str,
+    fallback_html: str,
+    reply_markup: InlineKeyboardMarkup | None = None,
+):
+    """Send a Bot API 10.1+ rich HTML message, falling back to standard HTML on TelegramError."""
+    msg = update.message or update.effective_message
+    thread_id = msg.message_thread_id if msg else None
+    payload: dict = {
+        "chat_id": update.effective_chat.id,
+        "rich_message": {"html": rich_html, "skip_entity_detection": True},
+    }
+    if thread_id is not None:
+        payload["message_thread_id"] = thread_id
+    if reply_markup is not None:
+        payload["reply_markup"] = reply_markup
+
+    try:
+        raw = await context.bot._post("sendRichMessage", data=payload)
+        return telegram.Message.de_json(raw, context.bot) if isinstance(raw, dict) else raw
+    except telegram.error.TelegramError as err:
+        log.warning("sendRichMessage failed (%s); falling back to HTML send_message", err)
+        return await send_message(
+            update,
+            context,
+            MessageType.TEXT,
+            fallback_html,
+            reply_markup=reply_markup,
+            parse_mode=telegram.constants.ParseMode.HTML,
+        )
+
+
+async def edit_rich_message(
+    context: ContextTypes.DEFAULT_TYPE,
+    chat_id: int,
+    message_id: int,
+    rich_html: str,
+    fallback_html: str,
+    reply_markup: InlineKeyboardMarkup | None = None,
+):
+    """Edit a message with Bot API 10.1+ rich HTML, falling back to standard HTML on TelegramError."""
+    payload: dict = {
+        "chat_id": chat_id,
+        "message_id": message_id,
+        "rich_message": {"html": rich_html, "skip_entity_detection": True},
+    }
+    if reply_markup is not None:
+        payload["reply_markup"] = reply_markup
+
+    try:
+        raw = await context.bot._post("editMessageText", data=payload)
+        return telegram.Message.de_json(raw, context.bot) if isinstance(raw, dict) else raw
+    except telegram.error.TelegramError as err:
+        log.warning("editMessageText with rich_message failed (%s); falling back to HTML edit", err)
+        return await context.bot.edit_message_text(
+            chat_id=chat_id,
+            message_id=message_id,
+            text=fallback_html,
+            reply_markup=reply_markup,
+            parse_mode=telegram.constants.ParseMode.HTML,
+        )
+
+
 def build_telegram_message_link(chat_id: int | None, chat_username: str | None, message_id: int) -> str | None:
     """Build a clickable Telegram deep link for supergroups or public chats, or None if unsupported."""
     if chat_username:

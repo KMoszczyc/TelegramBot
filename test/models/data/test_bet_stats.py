@@ -238,19 +238,35 @@ def test_build_report_preserves_legacy_pairing_across_time_filter():
         pytest.param(0, True, "0", id="zero_signed"),
         pytest.param(175, True, "+175", id="small_pos_signed"),
         pytest.param(-175, True, "-175", id="small_neg"),
-        pytest.param(1240, False, "1.2k", id="thousands_dec"),
+        pytest.param(1240, False, "1.24k", id="thousands_2dp"),
         pytest.param(-16900, True, "-16.9k", id="neg_tens_k"),
         pytest.param(20000, False, "20k", id="exact_k_strips_dot_zero"),
         pytest.param(125400, False, "125k", id="hundreds_k"),
         pytest.param(999950, False, "1M", id="rounding_carry_to_M"),
-        pytest.param(1_500_000, True, "+1.5M", id="millions"),
-        pytest.param(3_200_000_000, False, "3.2B", id="billions"),
+        pytest.param(1_500_000, True, "+1.5M", id="millions_1dp_trimmed"),
+        pytest.param(5_015_916_126, False, "5.02B", id="billions_2dp"),
+        pytest.param(-1_459_999_894, True, "-1.46B", id="neg_billions_2dp"),
         pytest.param(4_000_000_000_000, False, "4T", id="trillions"),
+        pytest.param(677_000_000, False, "677M", id="hundreds_M"),
         pytest.param(123 * 10**38, True, "+1.2e40", id="huge_scientific"),
     ],
 )
 def test_format_compact_credits(value, signed, expected):
     assert bet_stats.format_compact_credits(value, signed=signed) == expected
+
+
+@pytest.mark.parametrize(
+    ("pct", "expected"),
+    [
+        pytest.param(0.0, "0%", id="zero"),
+        pytest.param(3.626, "3.6%", id="rare_green_1dp"),
+        pytest.param(9.94, "9.9%", id="under_10_1dp"),
+        pytest.param(46.1, "46%", id="normal_int"),
+        pytest.param(100.0, "100%", id="hundred"),
+    ],
+)
+def test_format_win_pct(pct, expected):
+    assert bet_stats.format_win_pct(pct) == expected
 
 
 @pytest.mark.parametrize(
@@ -295,8 +311,20 @@ def test_render_betstats_html_mobile_width_and_wheel_roll_autohide():
     assert "Wheel Rolls" not in html_text
     assert "Top All-In:" in html_text
     assert "Alice 2× (100%)" in html_text
-    assert "<b>Expected Profit:</b>" in html_text
-    assert "<b>Luck:</b>" in html_text
+    assert "Expected Profit" not in html_text
+    assert "Luck:" not in html_text
+    assert "Streaks (1:1):" in html_text
+    assert "Max Green Drought:" in html_text
+
+    rich_html = bet_stats.render_betstats_rich_html(session)
+    assert "<table bordered striped compact>" in rich_html
+    assert "<thead>" not in rich_html
+    assert "<tbody>" not in rich_html
+    assert "Expected Profit" not in rich_html
+    assert "Luck:" not in rich_html
+    assert "Prof%" not in rich_html
+    assert "🟢 green" in rich_html
+    assert "🔴 red" in rich_html
 
     pre_match = re.search(r"<pre>(.*?)</pre>", html_text, flags=re.DOTALL)
     assert pre_match is not None
@@ -306,6 +334,27 @@ def test_render_betstats_html_mobile_width_and_wheel_roll_autohide():
     caption = bet_stats.render_betstats_chart_caption(session)
     assert len(caption) <= 1024
     assert "Bet Stats" in caption
+    assert "Expected Profit" not in caption
+
+
+def test_compute_streaks_separates_green_drought_from_even_money_streaks():
+    rows = [_make_ch_row(i + 1, f"2026-01-05T10:{i // 60:02d}:{i % 60:02d}+01:00", 1, -10, "green", 0) for i in range(126)]
+    rows.extend(
+        [
+            _make_ch_row(200, "2026-01-05T11:00:00+01:00", 2, 10, "red", 1),
+            _make_ch_row(201, "2026-01-05T11:01:00+01:00", 2, 10, "black", 1),
+            _make_ch_row(202, "2026-01-05T11:02:00+01:00", 2, -10, "odd", 0),
+        ]
+    )
+    norm = bet_stats.normalize_bet_history(pd.DataFrame(rows))
+    streaks = bet_stats.compute_streaks_and_extremes(norm)
+    assert streaks.has_even_money_bets is True
+    assert streaks.longest_win_streak == 2
+    assert streaks.longest_win_user_id == 2
+    assert streaks.longest_loss_streak == 1
+    assert streaks.longest_loss_user_id == 2
+    assert streaks.max_green_drought == 126
+    assert streaks.max_green_drought_user_id == 1
 
 
 def test_render_betstats_html_shows_wheel_rolls_when_tracked():
@@ -369,6 +418,15 @@ def test_build_betstats_keyboard_marks_active_view():
                 _make_ch_row(3, "2026-01-05T10:02:00+01:00", 2, -25, "black", 0),
             ],
             id="multi_spin_multi_type",
+        ),
+        pytest.param(
+            [
+                _make_ch_row(1, "2026-01-05T10:00:00+01:00", 1, 100, "black", 1),
+                _make_ch_row(2, "2026-01-05T10:01:00+01:00", 1, -118_000, "red", 0),
+                _make_ch_row(3, "2026-01-05T10:02:00+01:00", 1, 3_500_000, "even", 1),
+                _make_ch_row(4, "2026-01-05T10:03:00+01:00", 1, -419_000_000, "odd", 0),
+            ],
+            id="multi_magnitude_symlog",
         ),
         pytest.param(
             [

@@ -331,7 +331,7 @@ class CreditCommands(QuizCommands, TournamentCommands):
         session: bet_stats.BetStatsSession,
         query=None,
     ) -> None:
-        """Render the active /betstats view (HTML text or PNG chart) and update the message."""
+        """Render the active /betstats view (Rich HTML table or PNG chart) and update the message."""
         keyboard = bet_stats.build_betstats_keyboard(session)
         if session.active_view == bet_stats.BetStatsView.CHART:
             if not session.chart_path or not os.path.exists(session.chart_path):
@@ -352,22 +352,25 @@ class CreditCommands(QuizCommands, TournamentCommands):
             session.is_media_message = True
             return
 
-        html_text = bet_stats.render_betstats_html(session)
+        rich_html = bet_stats.render_betstats_rich_html(session)
+        fallback_html = bet_stats.render_betstats_html(session)
         if query and query.message and not session.is_media_message:
-            await query.edit_message_text(
-                text=html_text,
+            await core_utils.edit_rich_message(
+                context,
+                query.message.chat_id,
+                query.message.message_id,
+                rich_html,
+                fallback_html,
                 reply_markup=keyboard,
-                parse_mode=telegram.constants.ParseMode.HTML,
             )
             return
 
-        await core_utils.send_message(
+        await core_utils.send_rich_message(
             update,
             context,
-            MessageType.TEXT,
-            html_text,
+            rich_html,
+            fallback_html,
             reply_markup=keyboard,
-            parse_mode=telegram.constants.ParseMode.HTML,
         )
         if query and query.message:
             with contextlib.suppress(telegram.error.TelegramError):

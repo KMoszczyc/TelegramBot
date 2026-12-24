@@ -19,6 +19,17 @@ from src.models.data.command_args import CommandArgs
 
 PLAYABLE_BET_TYPES: frozenset[str] = frozenset({"red", "black", "green", "odd", "even", "high", "low", "single_number"})
 STANDARD_BET_TYPES: frozenset[str] = frozenset({"red", "black", "green", "odd", "even", "high", "low"})
+HIGH_PAYOUT_BET_TYPES: frozenset[str] = frozenset({"green", "single_number"})
+BET_TYPE_BADGES: dict[str, str] = {
+    "green": "🟢 green",
+    "red": "🔴 red",
+    "black": "⚫ black",
+    "even": "⚪ even",
+    "odd": "🟣 odd",
+    "high": "🔼 high",
+    "low": "🔽 low",
+    "single_number": "🎯 num",
+}
 SHIFT_OFFSETS_SECONDS: tuple[int, ...] = (3600, -3600, 7200, -7200)
 NORMALIZED_BET_COLUMNS: list[str] = [
     "timestamp",
@@ -70,12 +81,15 @@ class BetTypeRow:
 
 @dataclass(frozen=True)
 class StreakAndExtremes:
-    """Per-user streak records and single-spin extremes across filtered bets."""
+    """Per-user 1:1 streak records, green drought, and single-spin extremes."""
 
+    has_even_money_bets: bool
     longest_win_streak: int
     longest_win_user_id: int | None
     longest_loss_streak: int
     longest_loss_user_id: int | None
+    max_green_drought: int
+    max_green_drought_user_id: int | None
     max_win: int
     max_win_user_id: int | None
     max_loss: int
@@ -476,14 +490,17 @@ def normalize_bet_history(
 
 
 def compute_streaks_and_extremes(filtered_df: pd.DataFrame) -> StreakAndExtremes:
-    """Compute per-user longest win/loss streaks and single-spin extremes."""
+    """Compute per-user 1:1 win/loss streaks, green drought, and single-spin extremes."""
     if filtered_df.empty:
-        return StreakAndExtremes(0, None, 0, None, 0, None, 0, None, 0, None)
+        return StreakAndExtremes(False, 0, None, 0, None, 0, None, 0, None, 0, None, 0, None)
 
+    has_even_money_bets = False
     best_win_streak = 0
     best_win_user: int | None = None
     best_loss_streak = 0
     best_loss_user: int | None = None
+    best_green_drought = 0
+    best_green_user: int | None = None
 
     for user_id, group in filtered_df.groupby("user_id", sort=False):
         uid = int(user_id)
@@ -491,8 +508,23 @@ def compute_streaks_and_extremes(filtered_df: pd.DataFrame) -> StreakAndExtremes
         cur_loss = 0
         user_max_win = 0
         user_max_loss = 0
-        for won in group["won"]:
-            if bool(won):
+        cur_green_drought = 0
+        user_max_green_drought = 0
+
+        for bet_type_raw, won_raw in zip(group["bet_type"], group["won"], strict=False):
+            bet_type = str(bet_type_raw).strip().lower()
+            won = bool(won_raw)
+            if bet_type in HIGH_PAYOUT_BET_TYPES:
+                if won:
+                    cur_green_drought = 0
+                else:
+                    cur_green_drought += 1
+                    if cur_green_drought > user_max_green_drought:
+                        user_max_green_drought = cur_green_drought
+                continue
+
+            has_even_money_bets = True
+            if won:
                 cur_win += 1
                 cur_loss = 0
                 if cur_win > user_max_win:
@@ -513,6 +545,13 @@ def compute_streaks_and_extremes(filtered_df: pd.DataFrame) -> StreakAndExtremes
         ):
             best_loss_streak = user_max_loss
             best_loss_user = uid
+        if user_max_green_drought > best_green_drought or (
+            user_max_green_drought == best_green_drought
+            and user_max_green_drought > 0
+            and (best_green_user is None or uid < best_green_user)
+        ):
+            best_green_drought = user_max_green_drought
+            best_green_user = uid
 
     max_win = 0
     max_win_user: int | None = None
@@ -536,10 +575,13 @@ def compute_streaks_and_extremes(filtered_df: pd.DataFrame) -> StreakAndExtremes
             max_bet_user = uid
 
     return StreakAndExtremes(
+        has_even_money_bets=has_even_money_bets,
         longest_win_streak=best_win_streak,
         longest_win_user_id=best_win_user,
         longest_loss_streak=best_loss_streak,
         longest_loss_user_id=best_loss_user,
+        max_green_drought=best_green_drought,
+        max_green_drought_user_id=best_green_user,
         max_win=max_win,
         max_win_user_id=max_win_user,
         max_loss=max_loss,
@@ -649,7 +691,7 @@ def build_bet_stats_report(normalized_df: pd.DataFrame, command_args: CommandArg
             critical_count=0,
             critical_net=0,
             rows=[],
-            streaks=StreakAndExtremes(0, None, 0, None, 0, None, 0, None, 0, None),
+            streaks=StreakAndExtremes(False, 0, None, 0, None, 0, None, 0, None, 0, None, 0, None),
             all_in=AllInSummary(0, 0.0, 0, 0.0, 0, []),
             wheel_rolls=None,
             spins=[],
@@ -673,7 +715,7 @@ def build_bet_stats_report(normalized_df: pd.DataFrame, command_args: CommandArg
             critical_count=0,
             critical_net=0,
             rows=[],
-            streaks=StreakAndExtremes(0, None, 0, None, 0, None, 0, None, 0, None),
+            streaks=StreakAndExtremes(False, 0, None, 0, None, 0, None, 0, None, 0, None, 0, None),
             all_in=AllInSummary(0, 0.0, 0, 0.0, 0, []),
             wheel_rolls=None,
             spins=[],
@@ -762,7 +804,7 @@ def build_bet_stats_report(normalized_df: pd.DataFrame, command_args: CommandArg
 
 
 def format_compact_credits(value: int, *, signed: bool = False) -> str:
-    """Format arbitrary-precision credit integers compactly using k/M/B/T or scientific notation."""
+    """Format arbitrary-precision credit integers compactly (2dp for 1-9.99, 1dp for 10-99.9, int for 100-999)."""
     value = int(value)
     if value == 0:
         return "0"
@@ -786,17 +828,28 @@ def format_compact_credits(value: int, *, signed: bool = False) -> str:
     for idx, (exp, suffix) in enumerate(COMPACT_SUFFIXES):
         threshold = 10**exp
         if abs_val >= threshold:
-            scaled_tenths = (abs_val * 10 + threshold // 2) // threshold
-            whole, tenth = divmod(scaled_tenths, 10)
-            if whole >= 1000 and idx > 0:
+            scaled_hundredths = (abs_val * 100 + threshold // 2) // threshold
+            if scaled_hundredths >= 100_000 and idx > 0:
+                exp, suffix = COMPACT_SUFFIXES[idx - 1]
+                threshold = 10**exp
+                scaled_hundredths = (abs_val * 100 + threshold // 2) // threshold
+            if scaled_hundredths < 1_000:
+                whole, frac = divmod(scaled_hundredths, 100)
+                num_str = f"{whole}.{frac:02d}".rstrip("0").rstrip(".")
+                return f"{sign}{num_str}{suffix}"
+            if scaled_hundredths < 10_000:
+                scaled_tenths = (abs_val * 10 + threshold // 2) // threshold
+                if scaled_tenths >= 1_000:
+                    whole = (abs_val + threshold // 2) // threshold
+                    return f"{sign}{whole}{suffix}"
+                whole, tenth = divmod(scaled_tenths, 10)
+                return f"{sign}{whole}{suffix}" if tenth == 0 else f"{sign}{whole}.{tenth}{suffix}"
+            whole = (abs_val + threshold // 2) // threshold
+            if whole >= 1_000 and idx > 0:
                 next_exp, next_suffix = COMPACT_SUFFIXES[idx - 1]
-                next_threshold = 10**next_exp
-                next_tenths = (abs_val * 10 + next_threshold // 2) // next_threshold
-                whole, tenth = divmod(next_tenths, 10)
-                suffix = next_suffix
-            if whole >= 100 or tenth == 0:
-                return f"{sign}{whole}{suffix}"
-            return f"{sign}{whole}.{tenth}{suffix}"
+                next_whole = (abs_val + (10**next_exp) // 2) // (10**next_exp)
+                return f"{sign}{next_whole}{next_suffix}"
+            return f"{sign}{whole}{suffix}"
 
     return f"{sign}{abs_val}"
 
@@ -810,6 +863,15 @@ def format_compact_pct(pct: float, *, signed: bool = False) -> str:
     if signed:
         return f"{rounded:+d}%" if rounded != 0 else "0%"
     return f"{rounded:d}%"
+
+
+def format_win_pct(pct: float) -> str:
+    """Format win rate concisely while preserving 1 decimal for rare (<10%) wins."""
+    if pct <= 0.0:
+        return "0%"
+    if pct < 10.0:
+        return f"{pct:.1f}%"
+    return f"{round(pct)}%"
 
 
 def _signed_exact_credits(value: int) -> str:
@@ -830,73 +892,59 @@ def _format_bet_type_label(bet_type: str) -> str:
 
 
 def _render_breakdown_table(report: BetStatsReport) -> str:
-    header = "Type  Bets     Wins     BetSum Profit Prof%"
-    sep = "─" * TABLE_WIDTH
+    header = "Bet   Bets     Wins     Staked    Net"
+    sep = "─" * 39
     lines = [header, sep]
 
     for row in report.rows:
         t_col = _format_bet_type_label(row.bet_type).ljust(5)
-        b_col = f"{row.bets:>3}({round(row.share_pct):>2}%)"
-        w_col = f"{row.wins:>3}({round(row.win_rate_pct):>2}%)"
+        b_col = f"{row.bets:>4}({round(row.share_pct):>2}%)"
+        w_col = f"{row.wins:>3}({format_win_pct(row.win_rate_pct):>4})"
         sum_col = format_compact_credits(row.bet_sum).rjust(6)
-        prof_col = format_compact_credits(row.profit, signed=True).rjust(6)
-        pct_col = format_compact_pct(row.profit_pct, signed=True).rjust(5)
-        lines.append(f"{t_col} {b_col:<8} {w_col:<8} {sum_col} {prof_col} {pct_col}")
+        net_col = format_compact_credits(row.profit, signed=True).rjust(6)
+        lines.append(f"{t_col} {b_col:<9}{w_col:<9}{sum_col} {net_col}")
 
     lines.append(sep)
     t_total = "Total"
-    b_total = f"{report.total_bets:>3}".ljust(8)
-    w_total = f"{report.total_wins:>3}({round(report.win_rate_pct):>2}%)"
+    b_total = f"{report.total_bets:>4}".ljust(9)
+    w_total = f"{report.total_wins:>3}({format_win_pct(report.win_rate_pct):>4})"
     sum_total = format_compact_credits(report.total_bet_sum).rjust(6)
-    prof_total = format_compact_credits(report.total_profit, signed=True).rjust(6)
-    pct_total = format_compact_pct(report.overall_profit_pct, signed=True).rjust(5)
-    lines.append(f"{t_total} {b_total} {w_total:<8} {sum_total} {prof_total} {pct_total}")
+    net_total = format_compact_credits(report.total_profit, signed=True).rjust(6)
+    lines.append(f"{t_total} {b_total}{w_total:<9}{sum_total} {net_total}")
     return "\n".join(lines)
 
 
-def render_betstats_html(session: BetStatsSession) -> str:
-    """Render the full HTML /betstats summary message with compact <pre> breakdown table."""
+def _build_footer_lines(session: BetStatsSession) -> list[str]:
+    """Build compact HTML footer lines for streaks, green drought, extremes, all-ins, and wheel rolls."""
     report = session.report
-    headline = html.escape(session.headline)
-
-    lines = [
-        f"<b>🎰 {headline}</b>",
-        f"<b>Bets:</b> {report.total_bets}  •  <b>Wins:</b> {report.total_wins} "
-        f"({report.win_rate_pct:.1f}% vs {report.expected_win_rate_pct:.1f}% exp)",
-        f"<b>Bet Sum:</b> {CreditAmount.format_credit_amount(report.total_bet_sum)}  •  "
-        f"<b>Profit:</b> {_signed_exact_credits(report.total_profit)} ({report.overall_profit_pct:+.1f}%)",
-        f"<b>Expected Profit:</b> {_signed_exact_credits(round(report.expected_profit))}  •  "
-        f"<b>Luck:</b> {_signed_exact_credits(round(report.luck_delta))}",
-    ]
-    if report.critical_count > 0:
-        lines.append(f"<b>Critical Events:</b> {report.critical_count} (net {_signed_exact_credits(report.critical_net)})")
-
-    lines.append(f"\n<pre>{html.escape(_render_breakdown_table(report))}</pre>")
+    lines: list[str] = []
 
     st = report.streaks
-    win_tag = _format_user_tag(st.longest_win_user_id, session) if st.longest_win_streak > 0 else ""
-    loss_tag = _format_user_tag(st.longest_loss_user_id, session) if st.longest_loss_streak > 0 else ""
-    lines.append(f"\n<b>Streaks:</b> 🔥 {st.longest_win_streak}W{win_tag}  •  💀 {st.longest_loss_streak}L{loss_tag}")
+    if st.has_even_money_bets:
+        win_tag = _format_user_tag(st.longest_win_user_id, session) if st.longest_win_streak > 0 else ""
+        loss_tag = _format_user_tag(st.longest_loss_user_id, session) if st.longest_loss_streak > 0 else ""
+        lines.append(f"<b>Streaks (1:1):</b> 🔥 {st.longest_win_streak}W{win_tag}  •  💀 {st.longest_loss_streak}L{loss_tag}")
+    if st.max_green_drought > 0:
+        green_tag = _format_user_tag(st.max_green_drought_user_id, session)
+        lines.append(f"<b>Max Green Drought:</b> 🟢 {st.max_green_drought}L{green_tag}")
 
     max_win_text = (
-        f"+{CreditAmount.format_credit_amount(st.max_win)}{_format_user_tag(st.max_win_user_id, session)}" if st.max_win > 0 else "—"
+        f"{format_compact_credits(st.max_win, signed=True)}{_format_user_tag(st.max_win_user_id, session)}" if st.max_win > 0 else "—"
     )
     max_loss_text = (
-        f"{CreditAmount.format_credit_amount(st.max_loss)}{_format_user_tag(st.max_loss_user_id, session)}" if st.max_loss < 0 else "—"
+        f"{format_compact_credits(st.max_loss, signed=True)}{_format_user_tag(st.max_loss_user_id, session)}" if st.max_loss < 0 else "—"
     )
-    max_bet_text = (
-        f"{CreditAmount.format_credit_amount(st.max_bet)}{_format_user_tag(st.max_bet_user_id, session)}" if st.max_bet > 0 else "—"
-    )
-    lines.append(f"<b>Extremes:</b> 🏆 {max_win_text}  •  💸 {max_loss_text}  •  🎲 Max bet {max_bet_text}")
+    max_bet_text = f"{format_compact_credits(st.max_bet)}{_format_user_tag(st.max_bet_user_id, session)}" if st.max_bet > 0 else "—"
+    lines.append(f"<b>Extremes:</b> 🏆 {max_win_text}  •  💸 {max_loss_text}  •  🎲 Max {max_bet_text}")
 
     ai = report.all_in
     if ai.count == 0:
         lines.append("<b>All-Ins:</b> 0 (0%)")
     else:
         lines.append(
-            f"<b>All-Ins:</b> {ai.count} ({ai.share_pct:.1f}% of bets)  •  "
-            f"Wins: {ai.wins} ({ai.win_rate_pct:.1f}%)  •  "
-            f"Profit: {_signed_exact_credits(ai.profit)}"
+            f"<b>All-Ins:</b> {ai.count:,} ({ai.share_pct:.1f}%)  •  "
+            f"{ai.wins:,}W ({ai.win_rate_pct:.0f}%)  •  "
+            f"Net {format_compact_credits(ai.profit, signed=True)}"
         )
         if session.show_usernames and ai.top_users:
             parts = [
@@ -908,11 +956,73 @@ def render_betstats_html(session: BetStatsSession) -> str:
     wr = report.wheel_rolls
     if wr is not None:
         tracked_note = f" ({wr.tracked_rolls}/{wr.total_spins} tracked)" if wr.tracked_rolls < wr.total_spins else ""
-        lines.append(f"\n<b>Wheel Rolls{tracked_note}:</b> 🔴 {wr.red_pct:.1f}%  •  ⚫ {wr.black_pct:.1f}%  •  🟢 {wr.green_pct:.1f}%")
+        lines.append(f"<b>Wheel Rolls{tracked_note}:</b> 🔴 {wr.red_pct:.1f}%  •  ⚫ {wr.black_pct:.1f}%  •  🟢 {wr.green_pct:.1f}%")
         if wr.hot_numbers:
             hot_str = ", ".join(f"{num} ({cnt}×)" for num, cnt in wr.hot_numbers)
             lines.append(f"<b>Hot Numbers:</b> {hot_str}")
 
+    return lines
+
+
+def render_betstats_rich_html(session: BetStatsSession) -> str:
+    """Render Bot API 10.1+ Rich HTML with a native <table bordered striped compact>."""
+    report = session.report
+    headline = html.escape(session.headline)
+
+    kpi_line2 = (
+        f"<b>Staked:</b> {format_compact_credits(report.total_bet_sum)}  •  "
+        f"<b>Net:</b> {format_compact_credits(report.total_profit, signed=True)}"
+    )
+    if report.critical_count > 0:
+        kpi_line2 += f"  •  <b>Crits:</b> {report.critical_count} ({format_compact_credits(report.critical_net, signed=True)})"
+
+    kpi_block = f"<b>Bets:</b> {report.total_bets:,}  •  <b>Wins:</b> {report.total_wins:,} ({report.win_rate_pct:.1f}%)<br>{kpi_line2}"
+
+    table_rows = [
+        '<tr><th align="left">Bet</th><th align="right">Bets</th>'
+        '<th align="right">Wins</th><th align="right">Staked</th><th align="right">Net</th></tr>'
+    ]
+    for row in report.rows:
+        badge = BET_TYPE_BADGES.get(row.bet_type, html.escape(row.bet_type))
+        table_rows.append(
+            f'<tr><td align="left">{badge}</td>'
+            f'<td align="right">{row.bets:,} ({round(row.share_pct)}%)</td>'
+            f'<td align="right">{row.wins:,} ({format_win_pct(row.win_rate_pct)})</td>'
+            f'<td align="right">{format_compact_credits(row.bet_sum)}</td>'
+            f'<td align="right"><b>{format_compact_credits(row.profit, signed=True)}</b></td></tr>'
+        )
+    table_rows.append(
+        f'<tr><td align="left"><b>Total</b></td>'
+        f'<td align="right"><b>{report.total_bets:,}</b></td>'
+        f'<td align="right"><b>{report.total_wins:,} ({format_win_pct(report.win_rate_pct)})</b></td>'
+        f'<td align="right"><b>{format_compact_credits(report.total_bet_sum)}</b></td>'
+        f'<td align="right"><b>{format_compact_credits(report.total_profit, signed=True)}</b></td></tr>'
+    )
+    table_html = f"<table bordered striped compact>{''.join(table_rows)}</table>"
+
+    footer_html = "<br>".join(_build_footer_lines(session))
+    return f"<h4>🎰 {headline}</h4><p>{kpi_block}</p>{table_html}<p>{footer_html}</p>"
+
+
+def render_betstats_html(session: BetStatsSession) -> str:
+    """Render the standard HTML fallback /betstats message with a compact <pre> table."""
+    report = session.report
+    headline = html.escape(session.headline)
+
+    kpi_line2 = (
+        f"<b>Staked:</b> {format_compact_credits(report.total_bet_sum)}  •  "
+        f"<b>Net:</b> {format_compact_credits(report.total_profit, signed=True)}"
+    )
+    if report.critical_count > 0:
+        kpi_line2 += f"  •  <b>Crits:</b> {report.critical_count} ({format_compact_credits(report.critical_net, signed=True)})"
+
+    lines = [
+        f"<b>🎰 {headline}</b>",
+        f"<b>Bets:</b> {report.total_bets:,}  •  <b>Wins:</b> {report.total_wins:,} ({report.win_rate_pct:.1f}%)",
+        kpi_line2,
+        f"\n<pre>{html.escape(_render_breakdown_table(report))}</pre>\n",
+        *_build_footer_lines(session),
+    ]
     return "\n".join(lines)
 
 
@@ -922,12 +1032,9 @@ def render_betstats_chart_caption(session: BetStatsSession) -> str:
     headline = html.escape(session.headline)
     caption = (
         f"<b>🎰 {headline}</b>\n"
-        f"<b>Bets:</b> {report.total_bets}  •  <b>Wins:</b> {report.total_wins} "
-        f"({report.win_rate_pct:.1f}% vs {report.expected_win_rate_pct:.1f}% exp)\n"
-        f"<b>Bet Sum:</b> {CreditAmount.format_credit_amount(report.total_bet_sum)}  •  "
-        f"<b>Profit:</b> {_signed_exact_credits(report.total_profit)} ({report.overall_profit_pct:+.1f}%)\n"
-        f"<b>Expected Profit:</b> {_signed_exact_credits(round(report.expected_profit))}  •  "
-        f"<b>Luck:</b> {_signed_exact_credits(round(report.luck_delta))}"
+        f"<b>Bets:</b> {report.total_bets:,}  •  <b>Wins:</b> {report.total_wins:,} ({report.win_rate_pct:.1f}%)\n"
+        f"<b>Staked:</b> {format_compact_credits(report.total_bet_sum)}  •  "
+        f"<b>Net:</b> {format_compact_credits(report.total_profit, signed=True)}"
     )
     if len(caption) > MAX_CAPTION_LENGTH:
         return caption[: MAX_CAPTION_LENGTH - 3] + "..."
