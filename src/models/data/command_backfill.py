@@ -46,6 +46,7 @@ REGISTERED_COMMANDS: frozenset[str] = frozenset(
         "gift",
         "creditleaderboard",
         "betleaderboard",
+        "betstats",
         "stealleaderboard",
         "bet",
         "steal",

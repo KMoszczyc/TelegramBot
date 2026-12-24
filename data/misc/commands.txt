@@ -3,6 +3,7 @@ all - ping all users
 bartosiak - text_filter or [regex] - Best of our favourite geopolitician Jacek Bartosiak
 bet - (bet_type[red, black, green, even, odd, high, low..], amount[int|scientific|all]) - european roulette; all wagers your available balance.
 betleaderboard - show TOP bets leaderboard, either failed or successful
+betstats - (username[?], period[?], --chart) - show roulette betting stats and charts
 boczek - username  - nasty epithets about Arnold Boczek, a character from Świat Według Kiepskich
 bible - (text_filter, --all, --num[int], --count[int]) - just a whole focking bible
 biblestats - show bible data

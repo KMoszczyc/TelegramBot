@@ -1555,3 +1555,173 @@ def generate_plot(
     finally:
         if fig is not None:
             plt.close(fig)
+
+
+def _choose_profit_scale(max_abs_value: int) -> tuple[int, str]:
+    """Choose a power-of-1000 scale factor and label suffix safe for float plotting."""
+    if max_abs_value < 1_000_000_000:
+        return 1, "Credits"
+    known_suffixes = {3: "k", 6: "M", 9: "B", 12: "T"}
+    exp = 3
+    while max_abs_value >= 10 ** (exp + 6):
+        exp += 3
+    scale = 10**exp
+    unit = known_suffixes.get(exp, f"×10^{exp}")
+    return scale, f"Credits ({unit})"
+
+
+def generate_betstats_chart(report, title: str) -> str:
+    """Render a 2-panel dark Matplotlib dashboard for /betstats and return the PNG path."""
+    if report is None or report.total_bets == 0:
+        return ""
+
+    from fractions import Fraction
+
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+
+    from src.models.data.bet_stats import format_compact_credits
+
+    cum_actual: list[int] = []
+    cum_expected: list[Fraction] = []
+    running_actual = 0
+    running_expected = Fraction(0, 1)
+    for spin in report.spins:
+        running_actual += int(spin.profit)
+        running_expected += spin.expected_profit
+        cum_actual.append(running_actual)
+        cum_expected.append(running_expected)
+
+    abs_candidates = [abs(v) for v in cum_actual]
+    abs_candidates.extend(abs(int(v)) for v in cum_expected)
+    abs_candidates.extend(abs(int(r.profit)) for r in report.rows)
+    max_abs = max(abs_candidates) if abs_candidates else 0
+    scale, profit_ylabel = _choose_profit_scale(max_abs)
+
+    actual_scaled = [float(Fraction(v, scale)) for v in cum_actual]
+    expected_scaled = [float(v / scale) for v in cum_expected]
+    x_spins = np.arange(1, len(cum_actual) + 1)
+
+    fig = None
+    try:
+        fig = Figure(figsize=(10, 7.2))
+        FigureCanvasAgg(fig)
+        gs = fig.add_gridspec(2, 1, height_ratios=[1.35, 1.0], hspace=0.40)
+        ax_top = fig.add_subplot(gs[0])
+        ax_bot = fig.add_subplot(gs[1])
+
+        subtitle = (
+            f"{report.total_bets} bets  •  Win rate {report.win_rate_pct:.1f}%  •  "
+            f"Profit {format_compact_credits(report.total_profit, signed=True)}  "
+            f"(Luck {format_compact_credits(round(report.luck_delta), signed=True)})"
+        )
+        chart_theme.apply_figure_header(fig, title, subtitle=subtitle, left=0.11, right=0.96, bottom=0.09)
+
+        ax_top.axhline(0, color=chart_theme.SPINE_COLOR, linewidth=0.9, linestyle=":")
+        if len(x_spins) == 1:
+            ax_top.plot(
+                x_spins,
+                expected_scaled,
+                marker="o",
+                markersize=6,
+                color=chart_theme.AVG_LINE_COLOR,
+                linestyle="--",
+                label="Expected Profit",
+            )
+            ax_top.plot(
+                x_spins,
+                actual_scaled,
+                marker="o",
+                markersize=7,
+                color="#2ECC71" if actual_scaled[0] >= 0 else "#F85149",
+                label="Actual Profit",
+            )
+            ax_top.set_xlim(0.5, 1.5)
+        else:
+            ax_top.plot(
+                x_spins,
+                expected_scaled,
+                color=chart_theme.AVG_LINE_COLOR,
+                linestyle="--",
+                linewidth=1.7,
+                label="Expected Profit (Pure Wheel Odds)",
+            )
+            ax_top.plot(x_spins, actual_scaled, color="#58A6FF", linewidth=2.2, label="Actual Profit")
+            actual_arr = np.array(actual_scaled, dtype=float)
+            expected_arr = np.array(expected_scaled, dtype=float)
+            ax_top.fill_between(
+                x_spins,
+                expected_arr,
+                actual_arr,
+                where=actual_arr >= expected_arr,
+                interpolate=True,
+                color="#2ECC71",
+                alpha=0.16,
+            )
+            ax_top.fill_between(
+                x_spins,
+                expected_arr,
+                actual_arr,
+                where=actual_arr <= expected_arr,
+                interpolate=True,
+                color="#F85149",
+                alpha=0.16,
+            )
+
+        ax_top.set_title("Cumulative Profit vs Expected Profit", loc="left", fontsize=10.5, color=chart_theme.TEXT_PRIMARY, pad=8)
+        chart_theme.style_axis(ax_top, x_label="Spin #", y_label=profit_ylabel, use_date_axis=False, grid_axis="both")
+        legend = ax_top.legend(loc="best", frameon=True, facecolor=chart_theme.BG_AXES, edgecolor=chart_theme.SPINE_COLOR, fontsize=8.5)
+        for text in legend.get_texts():
+            text.set_color(chart_theme.TEXT_PRIMARY)
+
+        labels = [r.bet_type for r in report.rows]
+        profits_scaled = [float(Fraction(int(r.profit), scale)) for r in report.rows]
+        colors = ["#2ECC71" if r.profit >= 0 else "#F85149" for r in report.rows]
+        y_pos = np.arange(len(labels))
+
+        bars = ax_bot.barh(y_pos, profits_scaled, color=colors, height=0.62, edgecolor="none")
+        ax_bot.axvline(0, color=chart_theme.SPINE_COLOR, linewidth=0.9)
+        ax_bot.set_yticks(y_pos)
+        ax_bot.set_yticklabels(labels, color=chart_theme.TEXT_PRIMARY, fontsize=9.5)
+        ax_bot.invert_yaxis()
+
+        min_val = min([0.0, *profits_scaled])
+        max_val = max([0.0, *profits_scaled])
+        span = max(max_val - min_val, 1.0)
+        pad_left = span * 0.28 if min_val < 0 else span * 0.06
+        pad_right = span * 0.32 if max_val >= 0 else span * 0.08
+        ax_bot.set_xlim(min_val - pad_left, max_val + pad_right)
+
+        for bar, row, val in zip(bars, report.rows, profits_scaled, strict=True):
+            ann = f"{format_compact_credits(row.profit, signed=True)}  ({row.bets} bets, {row.win_rate_pct:.0f}% W)"
+            offset = span * 0.02
+            if val >= 0:
+                ax_bot.text(
+                    val + offset,
+                    bar.get_y() + bar.get_height() / 2,
+                    ann,
+                    va="center",
+                    ha="left",
+                    fontsize=8.5,
+                    color=chart_theme.TEXT_PRIMARY,
+                )
+            else:
+                ax_bot.text(
+                    val - offset,
+                    bar.get_y() + bar.get_height() / 2,
+                    ann,
+                    va="center",
+                    ha="right",
+                    fontsize=8.5,
+                    color=chart_theme.TEXT_PRIMARY,
+                )
+
+        ax_bot.set_title("Profit & Win Rate by Bet Type", loc="left", fontsize=10.5, color=chart_theme.TEXT_PRIMARY, pad=8)
+        chart_theme.style_axis(ax_bot, x_label=profit_ylabel, use_date_axis=False, grid_axis="x")
+
+        path = os.path.abspath(os.path.join(TEMP_DIR, stats_utils.generate_random_filename("png")))
+        core_utils.create_dir(TEMP_DIR)
+        return chart_theme.save_figure(fig, path)
+    finally:
+        if fig is not None:
+            fig.clear()

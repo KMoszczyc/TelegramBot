@@ -13,6 +13,7 @@ from src.commands.quiz_commands import QuizCommands
 from src.commands.tournament_commands import TournamentCommands
 from src.config.assets import Assets
 from src.config.constants import (
+    BETSTATS_CALLBACK_PREFIX,
     POKER_CALLBACK_PREFIX,
     QUIZ_REPLAY_CALLBACK_PREFIX,
     QUIZ_TIP_CALLBACK_PREFIX,
@@ -123,6 +124,9 @@ class OzjaszBot:
             CallbackQueryHandler(self.quiz_commands.btn_wordle_tip_callback, pattern=f"^{WORDLE_TIP_CALLBACK_PREFIX}")
         )
         self.application.add_handler(CallbackQueryHandler(self.chat_commands.btn_recap_callback, pattern=f"^{RECAP_CALLBACK_PREFIX}"))
+        self.application.add_handler(
+            CallbackQueryHandler(self.credit_commands.btn_betstats_callback, pattern=f"^{BETSTATS_CALLBACK_PREFIX}")
+        )
         self.application.add_handler(CallbackQueryHandler(self.quiz_commands.btn_quiz_callback))
         self.application.add_handler(MessageHandler(filters.TEXT & (~filters.COMMAND), self.quiz_commands.handle_map_quiz_answer), group=1)
         self.application.add_handler(MessageHandler(filters.TEXT & (~filters.COMMAND), self.quiz_commands.handle_flag_quiz_answer), group=3)
@@ -168,6 +172,7 @@ class OzjaszBot:
             "gift": self.credit_commands.cmd_gift_credits,
             "creditleaderboard": self.credit_commands.cmd_show_credit_leaderboard,
             "betleaderboard": self.credit_commands.cmd_show_top_bet_leaderboard,
+            "betstats": self.credit_commands.cmd_bet_stats,
             "stealleaderboard": self.credit_commands.cmd_show_steal_leaderboard,
             "bet": self.credit_commands.cmd_bet,
             "steal": self.credit_commands.cmd_steal_credits,

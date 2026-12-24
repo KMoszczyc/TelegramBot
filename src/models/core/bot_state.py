@@ -4,6 +4,7 @@ from collections import OrderedDict, defaultdict
 from zoneinfo import ZoneInfo
 
 from src.config.constants import (
+    BETSTATS_CACHE_MAX_SIZE,
     MAX_CWEL_USAGE_DAILY,
     MAX_GET_CREDITS_DAILY,
     MAX_POKER_MULTIPLIER_DAILY,
@@ -13,6 +14,7 @@ from src.config.constants import (
     TIMEZONE,
 )
 from src.config.enums import HolyTextType
+from src.models.data.bet_stats import BetStatsSession
 from src.models.data.recap import RecapSession
 from src.models.quizzes.capital_quiz import CapitalQuiz
 from src.models.quizzes.city_quiz import CityQuiz
@@ -42,6 +44,7 @@ class BotState:
         self.wordle_cache = {}
         self.quiz_replay_cache = defaultdict(dict)
         self.recap_cache: OrderedDict[str, RecapSession] = OrderedDict()
+        self.betstats_cache: OrderedDict[str, BetStatsSession] = OrderedDict()
 
         self.run_schedules(job_queue)
 
@@ -166,4 +169,18 @@ class BotState:
         session = self.recap_cache.get(session_id)
         if session is not None:
             self.recap_cache.move_to_end(session_id)
+        return session
+
+    def save_betstats_session(self, session: BetStatsSession) -> None:
+        """Store a bet stats session in an LRU-bounded cache so older sessions evict cleanly."""
+        self.betstats_cache[session.session_id] = session
+        self.betstats_cache.move_to_end(session.session_id)
+        while len(self.betstats_cache) > BETSTATS_CACHE_MAX_SIZE:
+            self.betstats_cache.popitem(last=False)
+
+    def get_betstats_session(self, session_id: str) -> BetStatsSession | None:
+        """Return a cached bet stats session if still present, refreshing its LRU position."""
+        session = self.betstats_cache.get(session_id)
+        if session is not None:
+            self.betstats_cache.move_to_end(session_id)
         return session

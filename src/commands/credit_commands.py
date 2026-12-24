@@ -1,6 +1,9 @@
 import asyncio
+import contextlib
 import logging
+import os
 
+import telegram
 from telegram import Update
 from telegram.ext import ContextTypes
 
@@ -26,6 +29,7 @@ from src.core.credit_amount import CreditAmount, CreditAmountAll
 from src.core.job_persistance import JobPersistance
 from src.models.core.bot_state import BotState
 from src.models.core.credits import Credits
+from src.models.data import bet_stats
 from src.models.data.command_args import CommandArgs
 from src.models.db.db import DB
 from src.models.events.event_manager import EventManager
@@ -284,3 +288,113 @@ class CreditCommands(QuizCommands, TournamentCommands):
         )
         current_message_type = MessageType.IMAGE
         await core_utils.send_message(update, context, current_message_type, text, path)
+
+    async def cmd_bet_stats(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Show roulette betting stats with interactive [Stats] / [Chart] view toggling."""
+        command_args = CommandArgs(
+            args=context.args,
+            expected_args=[ArgType.USER, ArgType.PERIOD],
+            optional=[True, True],
+            available_named_args={"chart": ArgType.NONE},
+            available_named_args_aliases={"c": "chart"},
+        )
+        command_args = core_utils.parse_args(self.users_df, command_args)
+        if command_args.error != "":
+            await core_utils.send_message(update, context, MessageType.TEXT, command_args.error)
+            return
+
+        credit_history_df = self.credits.db.load_table(Table.CREDIT_HISTORY)
+        self.credits.credit_history_df = credit_history_df
+        commands_usage_df = self.command_logger.command_usage_df if self.command_logger is not None else None
+        normalized_df = bet_stats.normalize_bet_history(credit_history_df, commands_usage_df)
+        report = bet_stats.build_bet_stats_report(normalized_df, command_args)
+        if report.total_bets == 0:
+            await core_utils.send_message(update, context, MessageType.TEXT, "No bets found for the selected filters.")
+            return
+
+        headline = core_utils.generate_response_headline(command_args, label="Bet Stats").rstrip(":")
+        initial_view = bet_stats.BetStatsView.CHART if "chart" in command_args.named_args else bet_stats.BetStatsView.STATS
+        session = bet_stats.build_betstats_session(
+            headline=headline,
+            show_usernames=command_args.user_id is None,
+            users_map=self.users_map,
+            report=report,
+            active_view=initial_view,
+        )
+        self.bot_state.save_betstats_session(session)
+        await self._send_betstats_view(update, context, session, query=None)
+
+    async def _send_betstats_view(
+        self,
+        update: Update,
+        context: ContextTypes.DEFAULT_TYPE,
+        session: bet_stats.BetStatsSession,
+        query=None,
+    ) -> None:
+        """Render the active /betstats view (HTML text or PNG chart) and update the message."""
+        keyboard = bet_stats.build_betstats_keyboard(session)
+        if session.active_view == bet_stats.BetStatsView.CHART:
+            if not session.chart_path or not os.path.exists(session.chart_path):
+                session.chart_path = charts.generate_betstats_chart(session.report, session.headline)
+            caption = bet_stats.render_betstats_chart_caption(session)
+            await core_utils.send_message(
+                update,
+                context,
+                MessageType.IMAGE,
+                caption,
+                path=session.chart_path,
+                reply_markup=keyboard,
+                parse_mode=telegram.constants.ParseMode.HTML,
+            )
+            if query and query.message:
+                with contextlib.suppress(telegram.error.TelegramError):
+                    await query.message.delete()
+            session.is_media_message = True
+            return
+
+        html_text = bet_stats.render_betstats_html(session)
+        if query and query.message and not session.is_media_message:
+            await query.edit_message_text(
+                text=html_text,
+                reply_markup=keyboard,
+                parse_mode=telegram.constants.ParseMode.HTML,
+            )
+            return
+
+        await core_utils.send_message(
+            update,
+            context,
+            MessageType.TEXT,
+            html_text,
+            reply_markup=keyboard,
+            parse_mode=telegram.constants.ParseMode.HTML,
+        )
+        if query and query.message:
+            with contextlib.suppress(telegram.error.TelegramError):
+                await query.message.delete()
+        session.is_media_message = False
+
+    async def btn_betstats_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Handle inline [Stats] / [Chart] tab callbacks for /betstats."""
+        query = update.callback_query
+        if not query:
+            return
+
+        parsed = bet_stats.parse_betstats_callback_data(query.data)
+        if parsed is None:
+            await query.answer()
+            return
+
+        session_id, target_view = parsed
+        session = self.bot_state.get_betstats_session(session_id)
+        if session is None:
+            await query.answer("This bet stats view has expired. Run /betstats again.")
+            return
+
+        if session.active_view == target_view:
+            await query.answer()
+            return
+
+        session.active_view = target_view
+        await self._send_betstats_view(update, context, session, query=query)
+        await query.answer()
